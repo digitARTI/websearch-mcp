@@ -9,6 +9,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
 from .cache import TTLCache
+from .enrich import Enricher
 from .fetcher import fetch_page, fetch_with_meta
 from .search_tool import search_with_meta
 
@@ -37,6 +38,7 @@ def make_client() -> httpx.AsyncClient:
 def build_server(searxng_url: str, client: httpx.AsyncClient) -> MCPServer:
     search_cache = TTLCache(CACHE_TTL)
     page_cache = TTLCache(PAGE_CACHE_TTL)  # fetch tool and pages read by search
+    enricher = Enricher(client)
     mcp = MCPServer("websearch")
 
     async def cached(tool: str, args: dict, call) -> str:
@@ -73,7 +75,7 @@ def build_server(searxng_url: str, client: httpx.AsyncClient) -> MCPServer:
                     language=language, max_results=max_results, read=read)
         return await cached(
             "search", args,
-            lambda: search_with_meta(client, searxng_url, page_reader=page_reader, **args),
+            lambda: search_with_meta(client, searxng_url, page_reader=page_reader, enricher=enricher, **args),
         )
 
     @mcp.tool(name="fetch", description=FETCH_DESCRIPTION)

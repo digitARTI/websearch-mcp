@@ -29,3 +29,4 @@ class Hit:
     age_days: int | None
     stale: bool = False
     more_from_domain: int = 0
+    extra: str = ""

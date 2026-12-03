@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from .enrich import Enricher
 from .engine_health import EngineHealth, _categories, format_paused
 from .ranking import rank
 from .urls import registrable_domain
@@ -128,6 +129,7 @@ async def search_with_meta(
     health: EngineHealth | None = None,
     read: int = 0,
     page_reader=None,
+    enricher: Enricher | None = None,
 ) -> tuple[str, bool]:
     """Return (text, cacheable): partial or failed results must not be cached."""
     error = _validate(queries, time_range, max_results, fresh, source, read)
@@ -197,6 +199,16 @@ async def search_with_meta(
         paused_now = health.paused()
     hits = shape(rank(raw, queries, None, today), max_results, fresh)
 
+    enrich_notes: list[str] = []
+    if enricher and hits:
+        try:
+            if source == "github":
+                enrich_notes = await enricher.github(hits)
+            elif source == "wikipedia":
+                await enricher.wikipedia(hits)
+        except Exception:  # enrichment must never fail the search
+            enrich_notes = []
+
     pages: list[tuple[str, bool]] = []
     if read and page_reader and hits:
         query = " ".join(queries)
@@ -227,8 +239,9 @@ async def search_with_meta(
             if brief:
                 title = _title(h.title) + (" (stale)" if h.stale else "")
                 url = f"    {h.url}" + (f" {more}" if more else "")
+                extra = f"\n    {h.extra}" if h.extra else ""
                 blocks.append(
-                    f"[{h.id}] {title}\n{url}\n    {_clean(h.snippet)}"
+                    f"[{h.id}] {title}\n{url}{extra}\n    {_clean(h.snippet)}"
                     + _page_text(pages, idx)
                 )
                 continue
@@ -247,7 +260,8 @@ async def search_with_meta(
                 f"[{h.id}] {_title(h.title)}\n"
                 f"    {h.url}\n"
                 f"    {signals}\n"
-                f"    {_clean(h.snippet)}"
+                + (f"    {h.extra}\n" if h.extra else "")
+                + f"    {_clean(h.snippet)}"
                 + _page_text(pages, idx)
             )
         parts.append("\n".join(blocks))
@@ -262,6 +276,7 @@ async def search_with_meta(
         parts.append("Unresponsive engines: " + "; ".join(unresponsive))
     if paused_now:
         parts.append(format_paused(paused_now))
+    parts.extend(enrich_notes)
     parts.extend(failures)
     cacheable = (
         not failures
@@ -269,5 +284,6 @@ async def search_with_meta(
         and not paused_before
         and not paused_now
         and not page_failed
+        and not enrich_notes
     )
     return "\n\n".join(parts), cacheable
