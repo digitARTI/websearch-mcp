@@ -238,3 +238,54 @@ async def test_offset_beyond_end(client):
     respx.get("https://x.test/s").respond(200, text="breve", headers={"content-type": "text/plain"})
     out = await fetch(client, ["https://x.test/s"], offset=100)
     assert "offset past end (len=5)" in out
+
+
+@respx.mock
+async def test_query_mode_selects_relevant_passages(client):
+    html = (FIX / "long_article.html").read_bytes()
+    respx.get("https://blog.test/long").respond(
+        200, content=html, headers={"content-type": "text/html; charset=utf-8"}
+    )
+    full = await fetch(client, ["https://blog.test/long"], max_chars=12000)
+    out = await fetch(client, ["https://blog.test/long"], query="sourdough hydration")
+    assert "75 percent hydration" in out
+    head = out.split("\n\n", 1)[0]
+    assert "passages=" in head
+    assert "next_offset" not in out and "truncated" not in out
+    from websearch_mcp.fetcher import _extract_html
+
+    text_len = len(_extract_html(html)[0])
+    assert text_len >= 20000
+    assert len(out.split("\n\n", 1)[1]) <= 0.4 * text_len
+    assert len(full) > 0
+
+
+@respx.mock
+async def test_query_mode_no_match_falls_back_to_start(client):
+    html = (FIX / "long_article.html").read_bytes()
+    respx.get("https://blog.test/long").respond(
+        200, content=html, headers={"content-type": "text/html"}
+    )
+    out = await fetch(client, ["https://blog.test/long"], query="zzzqqq")
+    assert "passages=0/" in out
+    assert "Slow Bakery" in out
+
+
+async def test_query_with_offset_is_error(client):
+    out = await fetch(client, ["https://blog.test/long"], query="x", offset=5)
+    assert out == "Error: offset cannot be used with query."
+
+
+@respx.mock
+async def test_fetch_page_helper(client):
+    from websearch_mcp.fetcher import fetch_page
+
+    html = (FIX / "long_article.html").read_bytes()
+    respx.get("https://blog.test/long").respond(
+        200, content=html, headers={"content-type": "text/html"}
+    )
+    block, ok = await fetch_page(
+        client, "https://blog.test/long", "sourdough hydration", 1500, resolver=public_resolver
+    )
+    assert ok and block.startswith("== https://blog.test/long (status 200) ==")
+    assert "passages=" in block

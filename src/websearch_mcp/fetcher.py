@@ -6,6 +6,7 @@ import httpx
 import pypdf
 import trafilatura
 
+from .passages import select_passages
 from .safety import BlockedAddress, check_public
 
 USER_AGENT = (
@@ -16,6 +17,8 @@ MAX_URLS = 5
 MAX_REDIRECTS = 5
 MAX_BYTES = 10 * 1024 * 1024
 TOTAL_BUDGET = 12000
+DEFAULT_CHARS = 4000
+QUERY_CHARS = 1500
 URL_TIMEOUT_S = 15
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 HTML_TYPES = {"text/html", "application/xhtml+xml"}
@@ -29,13 +32,15 @@ def _error_block(url: str, reason: str) -> str:
     return f"== {url} ==\nerror: {reason}"
 
 
-def _validate(urls, max_chars, offset) -> str | None:
+def _validate(urls, max_chars, offset, query=None) -> str | None:
     if not isinstance(urls, list) or not 1 <= len(urls) <= MAX_URLS:
         return f"Error: 1 to {MAX_URLS} URLs required."
     if max_chars <= 0:
         return "Error: max_chars must be greater than 0."
     if offset < 0:
         return "Error: offset must not be negative."
+    if query and offset > 0:
+        return "Error: offset cannot be used with query."
     return None
 
 
@@ -126,7 +131,9 @@ def _extract_pdf(body: bytes) -> str:
     return "\n\n".join((page.extract_text() or "") for page in reader.pages)
 
 
-async def _fetch_one(client, url, max_chars, offset, resolver) -> tuple[str, bool]:
+async def _fetch_one(
+    client, url, max_chars, offset, resolver, query=None
+) -> tuple[str, bool]:
     """Return (block, ok); ok is False when the block is an error block."""
     try:
         _check_url(url)
@@ -152,6 +159,12 @@ async def _fetch_one(client, url, max_chars, offset, resolver) -> tuple[str, boo
         return _error_block(url, type(e).__name__), False
 
     cap = max_chars  # already clamped by the caller to the per-page budget
+    if query:
+        chunk, k, n = select_passages(text, query, cap)
+        meta = [f"{k_}={info[k_]}" for k_ in ("title", "author", "date", "lang") if info.get(k_)]
+        meta.append(f"words={len(text.split())}")
+        meta.append(f"passages={k}/{n}")
+        return f"== {final_url} (status {status}) ==\n{' '.join(meta)}\n\n{chunk}", True
     if offset >= len(text):
         return (
             f"== {final_url} (status {status}) ==\noffset past end (len={len(text)})",
@@ -168,19 +181,31 @@ async def _fetch_one(client, url, max_chars, offset, resolver) -> tuple[str, boo
 async def fetch_with_meta(
     client: httpx.AsyncClient,
     urls: list[str],
-    max_chars: int = 4000,
+    max_chars: int | None = None,
     offset: int = 0,
+    query: str | None = None,
     resolver=None,
 ) -> tuple[str, bool]:
-    """Return (text, cacheable). Not cacheable on call-level errors or any URL error."""
-    error = _validate(urls, max_chars, offset)
+    """Return (text, cacheable). Not cacheable on call-level errors or any URL error.
+
+    max_chars=None means 4000 (1500 per page with a query)."""
+    if max_chars is None:
+        max_chars = QUERY_CHARS if query else DEFAULT_CHARS
+    error = _validate(urls, max_chars, offset, query)
     if error:
         return error, False
     cap = min(max_chars, TOTAL_BUDGET // len(urls))
     results = await asyncio.gather(
-        *(_fetch_one(client, u, cap, offset, resolver) for u in urls)
+        *(_fetch_one(client, u, cap, offset, resolver, query) for u in urls)
     )
     return "\n\n".join(b for b, _ in results), all(ok for _, ok in results)
+
+
+async def fetch_page(
+    client: httpx.AsyncClient, url: str, query: str, budget: int, resolver=None
+) -> tuple[str, bool]:
+    """One-URL query-focused fetch; same block format as `fetch`. Returns (block, ok)."""
+    return await _fetch_one(client, url, budget, 0, resolver, query)
 
 
 async def run_fetch(*args, **kwargs) -> str:
