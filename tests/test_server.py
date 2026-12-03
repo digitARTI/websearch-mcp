@@ -308,3 +308,19 @@ async def test_fetch_passes_query():
         r = await client.call_tool("fetch", {"urls": ["https://93.184.216.34/doc"], "query": "needle"})
     text = r.content[0].text
     assert "needle" in text and "passages=" in text
+
+
+@respx.mock
+async def test_fetch_non_2xx_not_cached():
+    route = respx.get("https://93.184.216.34/busy").respond(
+        429, text="rate limited", headers={"content-type": "text/plain"})
+    mcp = build_server(SEARX, make_client())
+    async with Client(mcp) as client:
+        for _ in range(2):
+            r = await client.call_tool("fetch", {"urls": ["https://93.184.216.34/busy"]})
+            assert "(status 429)" in r.content[0].text
+        assert route.call_count == 2
+
+
+def test_page_cache_size():
+    assert server.PAGE_CACHE_MAX == 512

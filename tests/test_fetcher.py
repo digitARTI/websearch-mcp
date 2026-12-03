@@ -289,3 +289,27 @@ async def test_fetch_page_helper(client):
     )
     assert ok and block.startswith("== https://blog.test/long (status 200) ==")
     assert "passages=" in block
+
+
+@respx.mock
+async def test_non_2xx_page_shown_but_not_cacheable(client):
+    from websearch_mcp.fetcher import fetch_page, fetch_with_meta
+
+    respx.get("https://x.test/busy").respond(
+        429, text="Too many requests", headers={"content-type": "text/plain"})
+    respx.get("https://x.test/ok").respond(200, text="fine", headers={"content-type": "text/plain"})
+    out, cacheable = await fetch_with_meta(client, ["https://x.test/busy"], resolver=public_resolver)
+    assert "(status 429)" in out and "Too many requests" in out and not cacheable
+    out, cacheable = await fetch_with_meta(client, ["https://x.test/ok"], resolver=public_resolver)
+    assert cacheable
+    block, ok = await fetch_page(client, "https://x.test/busy", "requests", 1000,
+                                 resolver=public_resolver)
+    assert "(status 429)" in block and not ok
+
+
+@respx.mock
+async def test_whitespace_query_is_none(client):
+    respx.get("https://x.test/t").respond(200, text="a" * 50, headers={"content-type": "text/plain"})
+    out = await fetch(client, ["https://x.test/t"], query="   ", offset=10)
+    assert not out.startswith("Error") and "passages=" not in out
+    assert "a" * 40 in out and "a" * 41 not in out

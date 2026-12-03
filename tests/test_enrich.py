@@ -249,3 +249,49 @@ async def test_search_wikipedia_replaces_snippet(client):
         json={"extract": "Python is a language."})
     out = await run_search(client, BASE, ["q"], source="wikipedia", enricher=Enricher(client))
     assert "    Python is a language." in out and "snippet text" not in out
+
+
+@pytest.mark.parametrize("bad", ["inf", "nan", "-inf"])
+@respx.mock
+async def test_non_finite_reset_uses_one_hour(client, monkeypatch, bad):
+    clock = Clock()
+    monkeypatch.setattr(time, "time", lambda: 1_000_000.0)
+    respx.get(f"{GH}/a/b").respond(403, headers={
+        "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": bad})
+    respx.get(f"{GH}/a/b/releases/latest").respond(403)
+    e = Enricher(client, clock=clock)
+    notes = await e.github([hit("https://github.com/a/b")])
+    assert notes == ["GitHub data skipped: rate limit (resets 14:46 UTC)"]
+    clock.t += 3599
+    assert e._rate_limited()
+    clock.t += 2
+    assert not e._rate_limited()
+
+
+def test_parse_repo_rejects_unsafe_names():
+    for bad in ("https://github.com/../x", "https://github.com/a/..",
+                "https://github.com/a/.", "https://github.com/a%2Fb/c",
+                "https://github.com/a/b%3Fc", "https://github.com/a b/c"):
+        assert parse_repo(bad) is None, bad
+    assert parse_repo("https://github.com/a.b_c-d/e.f") == ("a.b_c-d", "e.f")
+
+
+@respx.mock
+async def test_cache_keeps_only_used_fields(client):
+    respx.get(f"{GH}/a/b").respond(json={**REPO, "owner": {"login": "a" * 500},
+                                         "license": {"spdx_id": "MIT", "url": "u" * 300}})
+    respx.get(f"{GH}/a/b/releases/latest").respond(
+        json={"tag_name": "v1", "published_at": "2026-01-01T00:00:00Z", "body": "b" * 900})
+    respx.get("https://en.wikipedia.org/api/rest_v1/page/summary/X").respond(
+        json={"extract": "Ex.", "content_urls": {"desktop": "d" * 400}})
+    e = Enricher(client)
+    h = hit("https://github.com/a/b")
+    await e.github([h])
+    await e.wikipedia([hit("https://en.wikipedia.org/wiki/X")])
+    cached = "".join(v for _, v in e._cache._data.values())
+    assert "owner" not in cached and "body" not in cached and "content_urls" not in cached
+    assert '"url"' not in cached
+    h2 = hit("https://github.com/a/b")
+    await e.github([h2])  # from cache
+    assert h2.extra == h.extra and "release=v1 (2026-01-01)" in h.extra
+    assert "license=MIT" in h.extra

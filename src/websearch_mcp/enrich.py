@@ -1,6 +1,7 @@
 """Free enrichment from GitHub's and Wikipedia's public APIs (no keys, no accounts)."""
 import asyncio
 import json
+import math
 import re
 import time
 from datetime import datetime, timezone
@@ -28,6 +29,11 @@ RESERVED_OWNERS = frozenset({
     "premium-support", "team", "users", "stars", "watching", "dashboard",
 })
 
+_GH_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+REPO_FIELDS = ("stargazers_count", "forks_count", "language", "pushed_at", "license",
+               "archived", "description")
+RELEASE_FIELDS = ("tag_name", "published_at")
+SUMMARY_FIELDS = ("extract",)
 _WIKI_HOST = re.compile(r"^([a-z]{2,3}(?:-[a-z0-9]+)*|simple)(?:\.m)?\.wikipedia\.org$")
 
 
@@ -44,8 +50,11 @@ def parse_repo(url: str) -> tuple[str, str] | None:
     owner, repo = segs[0], segs[1]
     if repo.endswith(".git"):
         repo = repo[:-4]
-    if owner.lower() in RESERVED_OWNERS or not repo:
+    if owner.lower() in RESERVED_OWNERS:
         return None
+    for name in (owner, repo):  # both go into an API URL path
+        if not _GH_NAME.match(name) or name in (".", ".."):
+            return None
     return owner, repo
 
 
@@ -62,6 +71,17 @@ def parse_wikipedia(url: str) -> tuple[str, str] | None:
     if not title:
         return None
     return f"{m.group(1)}.wikipedia.org", title
+
+
+def _slim(data, fields: tuple[str, ...]):
+    """Keep only the fields the output uses (smaller cache entries)."""
+    if not isinstance(data, dict):
+        return data
+    out = {k: data[k] for k in fields if k in data}
+    if isinstance(out.get("license"), dict):
+        out["license"] = {k: out["license"][k] for k in ("spdx_id", "name")
+                          if k in out["license"]}
+    return out
 
 
 def _date(value) -> str:
@@ -95,6 +115,8 @@ class Enricher:
         try:
             reset = float(resp.headers["X-RateLimit-Reset"])
         except (KeyError, ValueError):
+            reset = math.nan
+        if not math.isfinite(reset):
             reset = time.time() + 3600
         self._reset_epoch = reset
         self._skip_until = self._clock() + max(reset - time.time(), 0.0)
@@ -104,7 +126,7 @@ class Enricher:
         return f"GitHub data skipped: rate limit (resets {at} UTC)"
 
     # --- HTTP --------------------------------------------------------------
-    async def _get(self, url: str, accept: str, github: bool = False):
+    async def _get(self, url: str, accept: str, fields: tuple[str, ...], github: bool = False):
         """Parsed JSON, or None (404, errors, rate limit). Never raises."""
         cached = self._cache.get(url)
         if cached is not None:
@@ -123,7 +145,7 @@ class Enricher:
                 return None
             if resp.status_code != 200:
                 return None
-            data = resp.json()
+            data = _slim(resp.json(), fields)
             self._cache.set(url, json.dumps(data))
             return data
         except Exception:
@@ -150,11 +172,11 @@ class Enricher:
             accept = "application/vnd.github+json"
             if i == 0:
                 data, rel = await asyncio.gather(
-                    self._get(base, accept, True),
-                    self._get(base + "/releases/latest", accept, True),
+                    self._get(base, accept, REPO_FIELDS, True),
+                    self._get(base + "/releases/latest", accept, RELEASE_FIELDS, True),
                 )
             else:
-                data, rel = await self._get(base, accept, True), None
+                data, rel = await self._get(base, accept, REPO_FIELDS, True), None
             if not isinstance(data, dict):
                 return
             hit.extra = _repo_line(data, rel)
@@ -182,7 +204,7 @@ class Enricher:
                 break
 
         async def one(api_url: str, hit: Hit) -> None:
-            data = await self._get(api_url, "application/json")
+            data = await self._get(api_url, "application/json", SUMMARY_FIELDS)
             extract = data.get("extract") if isinstance(data, dict) else None
             if isinstance(extract, str) and extract.strip():
                 hit.snippet = " ".join(extract.split())[:EXTRACT_MAX]

@@ -1302,6 +1302,7 @@ dependencies = [
     { name = "mcp" },
     { name = "pypdf" },
     { name = "trafilatura" },
+    { name = "tzdata" },
     { name = "uvicorn" },
 ]
 
@@ -1318,6 +1319,7 @@ requires-dist = [
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "pypdf", specifier = ">=7.2.0" },
     { name = "trafilatura", specifier = ">=2.4.0" },
+    { name = "tzdata", specifier = ">=2026.6" },
     { name = "uvicorn", specifier = ">=0.55.0" },
 ]
 

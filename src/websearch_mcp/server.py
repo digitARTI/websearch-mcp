@@ -16,6 +16,7 @@ from .search_tool import search_with_meta
 
 CACHE_TTL = 600
 PAGE_CACHE_TTL = 3600
+PAGE_CACHE_MAX = 512
 
 SEARCH_DESCRIPTION = (
     "Free web search (private SearXNG). Results carry objective signals (engines, RRF, "
@@ -30,6 +31,8 @@ FETCH_DESCRIPTION = (
     "next_offset continues a page. Pass query to get only the relevant passages. "
     "Private/LAN addresses are refused."
 )
+
+
 def make_client() -> httpx.AsyncClient:
     # trust_env=False: a proxy env var would resolve hosts remotely and bypass the SSRF check.
     return httpx.AsyncClient(trust_env=False)
@@ -37,7 +40,7 @@ def make_client() -> httpx.AsyncClient:
 
 def build_server(searxng_url: str, client: httpx.AsyncClient) -> MCPServer:
     search_cache = TTLCache(CACHE_TTL)
-    page_cache = TTLCache(PAGE_CACHE_TTL)  # fetch tool and pages read by search
+    page_cache = TTLCache(PAGE_CACHE_TTL, max_entries=PAGE_CACHE_MAX)  # fetch + search reads
     enricher = Enricher(client)
     health = EngineHealth()  # one per app: pauses persist across tool calls
     tz = os.environ.get("TZ") or "UTC"

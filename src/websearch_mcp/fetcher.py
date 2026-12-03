@@ -143,7 +143,8 @@ def _extract_pdf(body: bytes) -> str:
 async def _fetch_one(
     client, url, max_chars, offset, resolver, query=None
 ) -> tuple[str, bool]:
-    """Return (block, ok); ok is False when the block is an error block."""
+    """Return (block, ok); ok is False for an error block or a non-2xx page
+    (the page text is still shown, but must not be cached)."""
     try:
         _check_url(url)
         async with asyncio.timeout(URL_TIMEOUT_S):
@@ -167,24 +168,25 @@ async def _fetch_one(
     except Exception as e:  # httpx errors, gaierror, pypdf errors: stay bound to this URL
         return _error_block(url, type(e).__name__), False
 
+    ok = 200 <= status < 300
     cap = max_chars  # already clamped by the caller to the per-page budget
     if query:
         chunk, k, n = select_passages(text, query, cap)
         meta = [f"{k_}={info[k_]}" for k_ in ("title", "author", "date", "lang") if info.get(k_)]
         meta.append(f"words={len(text.split())}")
         meta.append(f"passages={k}/{n}")
-        return f"== {final_url} (status {status}) ==\n{' '.join(meta)}\n\n{chunk}", True
+        return f"== {final_url} (status {status}) ==\n{' '.join(meta)}\n\n{chunk}", ok
     if offset >= len(text):
         return (
             f"== {final_url} (status {status}) ==\noffset past end (len={len(text)})",
-            True,
+            ok,
         )
     chunk = text[offset : offset + cap]
     meta = [f"{k}={info[k]}" for k in ("title", "author", "date", "lang") if info.get(k)]
     meta.append(f"words={len(text.split())}")
     if offset + len(chunk) < len(text):
         meta.append(f"truncated=true next_offset={offset + len(chunk)}")
-    return f"== {final_url} (status {status}) ==\n{' '.join(meta)}\n\n{chunk}", True
+    return f"== {final_url} (status {status}) ==\n{' '.join(meta)}\n\n{chunk}", ok
 
 
 async def fetch_with_meta(
@@ -195,9 +197,12 @@ async def fetch_with_meta(
     query: str | None = None,
     resolver=None,
 ) -> tuple[str, bool]:
-    """Return (text, cacheable). Not cacheable on call-level errors or any URL error.
+    """Return (text, cacheable). Not cacheable on call-level errors, any URL error
+    or any non-2xx page.
 
     max_chars=None means 4000 (1500 per page with a query)."""
+    if isinstance(query, str) and not query.strip():
+        query = None
     if max_chars is None:
         max_chars = QUERY_CHARS if query else DEFAULT_CHARS
     error = _validate(urls, max_chars, offset, query)
