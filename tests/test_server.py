@@ -73,7 +73,7 @@ async def test_tools_listed():
         tools = {t.name: t for t in (await client.list_tools()).tools}
     assert set(tools) == {"search", "fetch"}
     assert set(tools["search"].input_schema["properties"]) == {
-        "queries", "categories", "time_range", "language", "max_results",
+        "queries", "categories", "time_range", "language", "max_results", "read",
     }
     assert tools["search"].input_schema["required"] == ["queries"]
     assert set(tools["fetch"].input_schema["properties"]) == {"urls", "max_chars", "offset"}
@@ -188,3 +188,29 @@ async def test_search_zero_hits_with_unresponsive_not_cached():
         await client.call_tool("search", {"queries": ["q"]})
         await client.call_tool("search", {"queries": ["q"]})
         assert route.call_count == 2
+
+
+@respx.mock
+async def test_search_read_page_shares_page_cache():
+    page = "https://93.184.216.34/doc"
+    route = respx.get(page).respond(
+        200, text="hello world body", headers={"content-type": "text/plain"}
+    )
+    respx.get(f"{SEARX}/search").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "results": [{"url": page, "title": "A", "content": "hello",
+                             "engines": ["duckduckgo"], "positions": [1]}],
+                "unresponsive_engines": [],
+            },
+        )
+    )
+    mcp = build_server(SEARX, make_client())
+    async with Client(mcp) as client:
+        first = await client.call_tool("search", {"queries": ["hello"], "read": 1})
+        assert "    == " + page in first.content[0].text
+        assert route.call_count == 1
+        # Different search-cache key, same page url/query/budget: page cache hit.
+        await client.call_tool("search", {"queries": ["hello"], "read": 1, "max_results": 5})
+        assert route.call_count == 1

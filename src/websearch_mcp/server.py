@@ -9,10 +9,11 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
 from .cache import TTLCache
-from .fetcher import fetch_with_meta
+from .fetcher import fetch_page, fetch_with_meta
 from .search_tool import search_with_meta
 
 CACHE_TTL = 600
+PAGE_CACHE_TTL = 3600
 
 SEARCH_DESCRIPTION = (
     "Free web search via a private SearXNG metasearch. Returns ranked results with "
@@ -34,10 +35,12 @@ def make_client() -> httpx.AsyncClient:
 
 
 def build_server(searxng_url: str, client: httpx.AsyncClient) -> MCPServer:
-    cache = TTLCache(CACHE_TTL)
+    search_cache = TTLCache(CACHE_TTL)
+    page_cache = TTLCache(PAGE_CACHE_TTL)  # fetch tool and pages read by search
     mcp = MCPServer("websearch")
 
     async def cached(tool: str, args: dict, call) -> str:
+        cache = page_cache if tool == "fetch" else search_cache
         key = tool + json.dumps(args, sort_keys=True)
         hit = cache.get(key)
         if hit is not None:
@@ -47,6 +50,16 @@ def build_server(searxng_url: str, client: httpx.AsyncClient) -> MCPServer:
             cache.set(key, result)
         return result
 
+    async def page_reader(url: str, query: str, budget: int) -> tuple[str, bool]:
+        key = f"fetch-page|{url}|{query}|{budget}"
+        hit = page_cache.get(key)
+        if hit is not None:
+            return hit, True
+        block, ok = await fetch_page(client, url, query, budget)
+        if ok:
+            page_cache.set(key, block)
+        return block, ok
+
     @mcp.tool(name="search", description=SEARCH_DESCRIPTION)
     async def search(
         queries: list[str],
@@ -54,10 +67,14 @@ def build_server(searxng_url: str, client: httpx.AsyncClient) -> MCPServer:
         time_range: str | None = None,
         language: str = "auto",
         max_results: int = 10,
+        read: int = 0,
     ) -> str:
         args = dict(queries=queries, categories=categories, time_range=time_range,
-                    language=language, max_results=max_results)
-        return await cached("search", args, lambda: search_with_meta(client, searxng_url, **args))
+                    language=language, max_results=max_results, read=read)
+        return await cached(
+            "search", args,
+            lambda: search_with_meta(client, searxng_url, page_reader=page_reader, **args),
+        )
 
     @mcp.tool(name="fetch", description=FETCH_DESCRIPTION)
     async def fetch(urls: list[str], max_chars: int = 4000, offset: int = 0) -> str:

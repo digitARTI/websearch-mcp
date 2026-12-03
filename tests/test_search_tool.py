@@ -6,7 +6,7 @@ import httpx
 import pytest
 import respx
 
-from websearch_mcp.search_tool import run_search
+from websearch_mcp.search_tool import run_search, search_with_meta
 from websearch_mcp.searxng import query_searxng
 
 BASE = "http://searx.test"
@@ -421,3 +421,64 @@ async def test_source_categories_ignored_note(client):
     assert "categories ignored: source=github" in lines[:3]
     out = await run_search(client, BASE, ["a"], today=TODAY, source="github")
     assert "categories ignored" not in out
+
+
+def _two_hits():
+    return _payload([_hit_json("https://a.example/1", "A"), _hit_json("https://b.example/2", "B"),
+                     _hit_json("https://c.example/3", "C")])
+
+
+class FakeReader:
+    def __init__(self, fail=()):
+        self.calls = []
+        self.fail = set(fail)
+
+    async def __call__(self, url, query, budget):
+        self.calls.append((url, query, budget))
+        if url in self.fail:
+            return f"== {url} ==\nerror: timeout", False
+        return f"== {url} (status 200) ==\nmeta\n\nbody of {url}", True
+
+
+@respx.mock
+async def test_read_pages_follow_final_hits_and_split_budget(client):
+    respx.get(f"{BASE}/search").respond(200, json=_two_hits())
+    reader = FakeReader()
+    text, cacheable = await search_with_meta(
+        client, BASE, ["one", "two"], read=2, page_reader=reader, today=TODAY
+    )
+    assert cacheable
+    assert len(reader.calls) == 2
+    assert {c[1:] for c in reader.calls} == {("one two", 3000)}
+    assert {c[0] for c in reader.calls} <= {
+        "https://a.example/1", "https://b.example/2", "https://c.example/3"}
+    for url, _, _ in reader.calls:
+        assert f"    == {url} (status 200) ==\n    meta\n    \n    body of {url}" in text
+    assert text.count("== https://") == 2
+
+
+@respx.mock
+async def test_read_failure_shows_error_and_not_cacheable(client):
+    respx.get(f"{BASE}/search").respond(200, json=_two_hits())
+    reader = FakeReader(fail={"https://a.example/1", "https://b.example/2", "https://c.example/3"})
+    text, cacheable = await search_with_meta(
+        client, BASE, ["q"], read=1, page_reader=reader, today=TODAY
+    )
+    assert not cacheable
+    assert "    error: timeout" in text
+
+
+@respx.mock
+async def test_read_zero_makes_no_calls(client):
+    respx.get(f"{BASE}/search").respond(200, json=_two_hits())
+    reader = FakeReader()
+    text, cacheable = await search_with_meta(
+        client, BASE, ["q"], read=0, page_reader=reader, today=TODAY
+    )
+    assert reader.calls == [] and cacheable and "== https://" not in text
+
+
+@pytest.mark.parametrize("bad", [-1, 4, True, "2"])
+async def test_read_validation(client, bad):
+    text, cacheable = await search_with_meta(client, BASE, ["q"], read=bad)
+    assert text == "Error: read must be between 0 and 3." and not cacheable

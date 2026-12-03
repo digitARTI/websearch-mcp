@@ -52,7 +52,9 @@ def _merge(lists: list[list[str]]) -> list[str]:
     return list(dict.fromkeys(x for items in lists for x in items))
 
 
-def _validate(queries, time_range, max_results, fresh=None, source="web") -> str | None:
+def _validate(
+    queries, time_range, max_results, fresh=None, source="web", read=0
+) -> str | None:
     if not isinstance(queries, list) or not 1 <= len(queries) <= 5:
         return "Error: 1 to 5 queries required."
     if any(not isinstance(q, str) or not q.strip() for q in queries):
@@ -67,6 +69,8 @@ def _validate(queries, time_range, max_results, fresh=None, source="web") -> str
         return "Error: fresh must be a number of days between 1 and 3650."
     if source not in SOURCES:
         return f"Error: source must be one of {', '.join(SOURCES)}."
+    if isinstance(read, bool) or not isinstance(read, int) or not 0 <= read <= 3:
+        return "Error: read must be between 0 and 3."
     return None
 
 
@@ -87,6 +91,23 @@ def _title(text: str) -> str:
     return t if len(t) <= 150 else t[:149] + "…"
 
 
+READ_BUDGET = 6000  # total chars of page text per search, split across read pages
+
+
+async def _read_page(page_reader, url: str, query: str, budget: int) -> tuple[str, bool]:
+    try:
+        return await page_reader(url, query, budget)
+    except Exception as exc:  # a page failure must never fail the search
+        return f"== {url} ==\nerror: {type(exc).__name__}", False
+
+
+def _page_text(pages: list[tuple[str, bool]], idx: int) -> str:
+    if idx >= len(pages):
+        return ""
+    block = pages[idx][0]
+    return "\n" + "\n".join("    " + line for line in block.split("\n"))
+
+
 async def run_search(*args, **kwargs) -> str:
     return (await search_with_meta(*args, **kwargs))[0]
 
@@ -105,9 +126,11 @@ async def search_with_meta(
     tz: str = "UTC",
     source: str = "web",
     health: EngineHealth | None = None,
+    read: int = 0,
+    page_reader=None,
 ) -> tuple[str, bool]:
     """Return (text, cacheable): partial or failed results must not be cached."""
-    error = _validate(queries, time_range, max_results, fresh, source)
+    error = _validate(queries, time_range, max_results, fresh, source, read)
     if error:
         return error, False
     zone, tz_label = _zone(tz)
@@ -174,6 +197,17 @@ async def search_with_meta(
         paused_now = health.paused()
     hits = shape(rank(raw, queries, None, today), max_results, fresh)
 
+    pages: list[tuple[str, bool]] = []
+    if read and page_reader and hits:
+        query = " ".join(queries)
+        budget = READ_BUDGET // read
+        pages = list(
+            await asyncio.gather(
+                *(_read_page(page_reader, h.url, query, budget) for h in hits[:read])
+            )
+        )
+    page_failed = any(not ok_ for _, ok_ in pages)
+
     parts: list[str] = ['\n'.join(notes)]
     answers = _merge([r.answers for r in ok])
     if answers:
@@ -184,7 +218,7 @@ async def search_with_meta(
 
     if hits:
         blocks = []
-        for h in hits:
+        for idx, h in enumerate(hits):
             more = (
                 f"+{h.more_from_domain} more from {registrable_domain(h.url) or h.domain}"
                 if h.more_from_domain
@@ -193,7 +227,10 @@ async def search_with_meta(
             if brief:
                 title = _title(h.title) + (" (stale)" if h.stale else "")
                 url = f"    {h.url}" + (f" {more}" if more else "")
-                blocks.append(f"[{h.id}] {title}\n{url}\n    {_clean(h.snippet)}")
+                blocks.append(
+                    f"[{h.id}] {title}\n{url}\n    {_clean(h.snippet)}"
+                    + _page_text(pages, idx)
+                )
                 continue
             engines = ",".join(f"{e}:{r}" for e, r in h.engines.items())
             signals = (
@@ -211,6 +248,7 @@ async def search_with_meta(
                 f"    {h.url}\n"
                 f"    {signals}\n"
                 f"    {_clean(h.snippet)}"
+                + _page_text(pages, idx)
             )
         parts.append("\n".join(blocks))
     else:
@@ -230,5 +268,6 @@ async def search_with_meta(
         and not (unresponsive and not hits)
         and not paused_before
         and not paused_now
+        and not page_failed
     )
     return "\n\n".join(parts), cacheable
