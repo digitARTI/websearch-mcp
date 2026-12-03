@@ -56,6 +56,15 @@ def _check_url(url) -> None:
         raise FetchError("invalid URL")
 
 
+def is_fetchable(url) -> bool:
+    """True if `_check_url` accepts the URL (syntax only, no network)."""
+    try:
+        _check_url(url)
+    except FetchError:
+        return False
+    return True
+
+
 async def _download(client, url, resolver):
     """Follow redirects by hand, vetting every hop BEFORE it is requested."""
     current = url

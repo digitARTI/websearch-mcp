@@ -163,12 +163,13 @@ async def test_healthy_search_cacheable_and_no_line(client, clock):
 
 
 @respx.mock
-async def test_time_range_reaches_request_for_non_web_source(client):
+async def test_time_range_not_sent_for_explicit_engine_source(client):
     route = respx.get(f"{BASE}/search").respond(json=_resp("arxiv"))
-    await search_with_meta(client, BASE, ["q"], source="arxiv", time_range="week")
+    out, _ = await search_with_meta(client, BASE, ["q"], source="arxiv", time_range="week")
     params = route.calls.last.request.url.params
-    assert params["time_range"] == "week"
+    assert "time_range" not in params
     assert params["engines"] == "arxiv"
+    assert "fresh: no time filter for source=arxiv, stale marking only" in out
 
 
 @respx.mock

@@ -1,4 +1,5 @@
 import asyncio
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
@@ -6,6 +7,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from .enrich import Enricher
+from .fetcher import is_fetchable
 from .engine_health import EngineHealth, _categories, format_paused
 from .ranking import rank
 from .urls import registrable_domain
@@ -20,17 +22,18 @@ class Source:
     engines: tuple[str, ...] | None = None  # explicit engines (sent without categories)
     category: str | None = None  # fixed category; None = use the categories param
     query_suffix: str = ""  # appended to the upstream query only
+    domain_cap: bool = False  # max 2 per domain; off for single-site sources
 
 
 SOURCES: dict[str, Source] = {
-    "web": Source(),
+    "web": Source(domain_cap=True),
     "github": Source(engines=("github",)),
     "wikipedia": Source(engines=("wikipedia",)),
     # No reddit engine in SearXNG: general search restricted by a site: filter.
     "reddit": Source(category="general", query_suffix=" site:reddit.com"),
     "stackoverflow": Source(engines=("stackoverflow",)),
     "arxiv": Source(engines=("arxiv",)),
-    "news": Source(category="news"),
+    "news": Source(category="news", domain_cap=True),
 }
 
 
@@ -93,6 +96,8 @@ def _title(text: str) -> str:
 
 
 READ_BUDGET = 6000  # total chars of page text per search, split across read pages
+READ_EXTRA = 2  # replacement attempts per search when a read page fails
+_PAGE_HEADER = re.compile(r"^== (\S+?)(?: \(status (\d+)\))? ==$")
 
 
 async def _read_page(page_reader, url: str, query: str, budget: int) -> tuple[str, bool]:
@@ -102,11 +107,52 @@ async def _read_page(page_reader, url: str, query: str, budget: int) -> tuple[st
         return f"== {url} ==\nerror: {type(exc).__name__}", False
 
 
-def _page_text(pages: list[tuple[str, bool]], idx: int) -> str:
-    if idx >= len(pages):
+async def _read_pages(page_reader, hits, read: int, query: str) -> tuple[dict[int, str], bool]:
+    """Read the top `read` fetchable hits; a failed page is replaced by the next hit
+    (at most READ_EXTRA extra attempts). Returns ({hit index: block}, any failure left)."""
+    budget = READ_BUDGET // read
+    candidates = [i for i, h in enumerate(hits) if is_fetchable(h.url)]
+    spare = candidates[read:]
+    extra = READ_EXTRA
+    shown: dict[int, str] = {}
+    failed = False
+    first_error: dict[int, str] = {}  # slot (first hit tried) -> its error block
+    pending = [(i, i) for i in candidates[:read]]  # (slot, hit index to read)
+    while pending:
+        results = await asyncio.gather(
+            *(_read_page(page_reader, hits[i].url, query, budget) for _, i in pending)
+        )
+        retry = []
+        for (slot, i), (block, ok) in zip(pending, results):
+            if ok:
+                shown[i] = block
+                continue
+            first_error.setdefault(slot, block)
+            if extra and spare:
+                extra -= 1
+                retry.append((slot, spare.pop(0)))
+            else:  # no replacement left: show the first error, as without retries
+                shown[slot] = first_error[slot]
+                failed = True
+        pending = retry
+    return shown, failed
+
+
+def _page_text(block: str | None, hit_url: str) -> str:
+    """Indented page block; the header is dropped when it only repeats the hit URL."""
+    if block is None:
         return ""
-    block = pages[idx][0]
-    return "\n" + "\n".join("    " + line for line in block.split("\n"))
+    lines = block.split("\n")
+    m = _PAGE_HEADER.match(lines[0])
+    if m:
+        url, status = m.group(1), m.group(2)
+        if status is not None and not status.startswith("2"):
+            lines[0] = f"status {status}" if url == hit_url else lines[0]
+        elif url == hit_url:
+            lines = lines[1:]
+        else:
+            lines[0] = f"== {url} =="  # after a redirect
+    return "".join("\n" + ("    " + line if line else "") for line in lines)
 
 
 async def run_search(*args, **kwargs) -> str:
@@ -141,10 +187,15 @@ async def search_with_meta(
     src = SOURCES[source]
     if source != "web" and categories != "general":
         notes.append(f"categories ignored: source={source}")
+    time_filter_given = fresh is not None or time_range is not None
     if fresh is not None:
         if time_range is not None:
             notes.append(f"time_range ignored: fresh={fresh}")
         time_range = fresh_to_time_range(fresh)
+    if src.engines and time_filter_given:
+        # SearXNG skips engines without time-range support (github, wikipedia, ...).
+        time_range = None
+        notes.append(f"fresh: no time filter for source={source}, stale marking only")
 
     engines, category = _effective(src, categories)
     paused_before = health.paused() if health else {}
@@ -197,7 +248,14 @@ async def search_with_meta(
             category,
         )
         paused_now = health.paused()
-    hits = shape(rank(raw, queries, None, today), max_results, fresh)
+    infobox_hit = False
+    if source == "wikipedia" and not raw:
+        raw = [r.infobox_result for r in ok if r.infobox_result]
+        infobox_hit = bool(raw)
+    hits = shape(
+        rank(raw, queries, None, today), max_results, fresh,
+        per_domain=2 if src.domain_cap else None,
+    )
 
     enrich_notes: list[str] = []
     if enricher and hits:
@@ -209,23 +267,17 @@ async def search_with_meta(
         except Exception:  # enrichment must never fail the search
             enrich_notes = []
 
-    pages: list[tuple[str, bool]] = []
+    pages: dict[int, str] = {}
+    page_failed = False
     if read and page_reader and hits:
-        query = " ".join(queries)
-        budget = READ_BUDGET // read
-        pages = list(
-            await asyncio.gather(
-                *(_read_page(page_reader, h.url, query, budget) for h in hits[:read])
-            )
-        )
-    page_failed = any(not ok_ for _, ok_ in pages)
+        pages, page_failed = await _read_pages(page_reader, hits, read, " ".join(queries))
 
     parts: list[str] = ['\n'.join(notes)]
     answers = _merge([r.answers for r in ok])
     if answers:
         parts.append("Direct answers:\n" + "\n".join(f"- {a}" for a in answers))
     infobox = next((r.infobox for r in ok if r.infobox), None)
-    if infobox:
+    if infobox and not infobox_hit:
         parts.append(f"Infobox: {infobox}")
 
     if hits:
@@ -236,14 +288,12 @@ async def search_with_meta(
                 if h.more_from_domain
                 else ""
             )
+            page = _page_text(pages.get(idx), h.url)
             if brief:
                 title = _title(h.title) + (" (stale)" if h.stale else "")
-                url = f"    {h.url}" + (f" {more}" if more else "")
                 extra = f"\n    {h.extra}" if h.extra else ""
-                blocks.append(
-                    f"[{h.id}] {title}\n{url}{extra}\n    {_clean(h.snippet)}"
-                    + _page_text(pages, idx)
-                )
+                snippet = " ".join(x for x in (_clean(h.snippet), more) if x)
+                blocks.append(f"[{h.id}] {title}\n    {h.url}{extra}\n    {snippet}" + page)
                 continue
             engines = ",".join(f"{e}:{r}" for e, r in h.engines.items())
             signals = (
@@ -262,7 +312,7 @@ async def search_with_meta(
                 f"    {signals}\n"
                 + (f"    {h.extra}\n" if h.extra else "")
                 + f"    {_clean(h.snippet)}"
-                + _page_text(pages, idx)
+                + page
             )
         parts.append("\n".join(blocks))
     else:

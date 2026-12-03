@@ -214,7 +214,7 @@ async def test_search_read_page_shares_page_cache():
     mcp = build_server(SEARX, make_client())
     async with Client(mcp) as client:
         first = await client.call_tool("search", {"queries": ["hello"], "read": 1})
-        assert "    == " + page in first.content[0].text
+        assert "\n    hello world body" in first.content[0].text
         assert route.call_count == 1
         # Different search-cache key, same page url/query/budget: page cache hit.
         await client.call_tool("search", {"queries": ["hello"], "read": 1, "max_results": 5})

@@ -122,3 +122,9 @@ def test_unparsable_hosts_not_capped_together():
     for h in hits:
         h.url = f"nohost{h.title}"
     assert len(shape(hits, 10, fresh=None)) == 3
+
+
+def test_no_domain_cap_when_per_domain_none():
+    hits = [H(f"https://github.com/o/r{i}", n=i) for i in range(5)]
+    out = shape(hits, 10, fresh=None, per_domain=None)
+    assert len(out) == 5 and all(h.more_from_domain == 0 for h in out)

@@ -16,9 +16,12 @@ def fresh_to_time_range(days: int) -> str | None:
 
 
 def shape(
-    hits: list[Hit], max_results: int, fresh: int | None, per_domain: int = 2
+    hits: list[Hit], max_results: int, fresh: int | None, per_domain: int | None = 2
 ) -> list[Hit]:
-    """Stale reorder -> per-domain cap -> truncate -> ids (spec point 4)."""
+    """Stale reorder -> per-domain cap -> truncate -> ids (spec point 4).
+
+    per_domain=None: no cap (single-site sources, where every hit shares a domain).
+    """
     for h in hits:
         h.stale = fresh is not None and h.age_days is not None and h.age_days > fresh
         h.more_from_domain = 0
@@ -31,7 +34,7 @@ def shape(
     for h in ordered:
         dom = registrable_domain(h.url) or h.url  # unparsable host: never capped together
         counts[dom] = counts.get(dom, 0) + 1
-        if counts[dom] <= per_domain:
+        if per_domain is None or counts[dom] <= per_domain:
             kept.append(h)
             keys[id(h)] = dom
         else:

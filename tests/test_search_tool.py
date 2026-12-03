@@ -349,8 +349,7 @@ async def test_brief_rendering(client):
     assert "rrf=" not in out and "type=" not in out and "engines=" not in out
     assert "[r1] new\n    https://new.com/1\n    snippet text" in out
     assert "[r3] old (stale)\n    https://old.com/1\n    snippet text" in out
-    assert "+1 more from new.com" in out
-    assert "[r2] new2\n    https://new.com/2 +1 more from new.com\n    snippet text" in out
+    assert "[r2] new2\n    https://new.com/2\n    snippet text +1 more from new.com" in out
 
 
 @respx.mock
@@ -453,8 +452,9 @@ async def test_read_pages_follow_final_hits_and_split_budget(client):
     assert {c[0] for c in reader.calls} <= {
         "https://a.example/1", "https://b.example/2", "https://c.example/3"}
     for url, _, _ in reader.calls:
-        assert f"    == {url} (status 200) ==\n    meta\n    \n    body of {url}" in text
-    assert text.count("== https://") == 2
+        assert f"\n    {url}\n" in text  # hit line; the page header is not repeated
+        assert f"\n    meta\n\n    body of {url}" in text
+    assert "== https://" not in text and text.count("body of https://") == 2
 
 
 @respx.mock
@@ -482,3 +482,195 @@ async def test_read_zero_makes_no_calls(client):
 async def test_read_validation(client, bad):
     text, cacheable = await search_with_meta(client, BASE, ["q"], read=bad)
     assert text == "Error: read must be between 0 and 3." and not cacheable
+
+
+# --- final fix wave ---------------------------------------------------------
+
+@respx.mock
+async def test_site_source_not_domain_capped_and_enrichment_reaches_three(client):
+    from websearch_mcp.enrich import Enricher
+
+    items = [dict(_hit_json(f"https://github.com/o/r{i}", f"repo {i}"),
+                  engine="github", engines=["github"]) for i in range(5)]
+    respx.get(f"{BASE}/search").respond(json=_payload(items))
+    gh = respx.get(url__regex=r"https://api\.github\.com/repos/o/r\d$").respond(
+        json={"stargazers_count": 1})
+    respx.get(url__regex=r".*/releases/latest$").respond(404)
+    out = await run_search(client, BASE, ["a"], today=TODAY, source="github",
+                           enricher=Enricher(client))
+    assert [l.split("]")[0] for l in out.splitlines() if l.startswith("[r")] == [
+        "[r1", "[r2", "[r3", "[r4", "[r5"]
+    assert "more from" not in out
+    assert gh.call_count == 3
+    assert out.count("    stars=1") == 3
+
+
+@respx.mock
+async def test_news_source_still_domain_capped(client):
+    items = [_hit_json(f"https://a.com/{i}", f"a{i}") for i in range(4)]
+    respx.get(f"{BASE}/search").respond(json=_payload(items))
+    out = await run_search(client, BASE, ["a"], today=TODAY, source="news")
+    assert "+2 more from a.com" in out
+
+
+@pytest.mark.parametrize("kw", [{"fresh": 7}, {"time_range": "week"}])
+@respx.mock
+async def test_explicit_engine_source_sends_no_time_range(client, kw):
+    route = respx.get(f"{BASE}/search").respond(json=_payload([
+        dict(_hit_json("https://github.com/o/r", "r", "2020-01-01T00:00:00+00:00"),
+             engines=["github"])]))
+    out = await run_search(client, BASE, ["a"], today=TODAY, source="github", **kw)
+    params = route.calls.last.request.url.params
+    assert "time_range" not in params and params["engines"] == "github"
+    assert "fresh: no time filter for source=github, stale marking only" in out.splitlines()
+    if "fresh" in kw:
+        assert " stale" in out
+
+
+@respx.mock
+async def test_explicit_engine_source_no_note_without_time_filter(client):
+    respx.get(f"{BASE}/search").respond(json=_payload([_hit_json("https://x.com/1", "x")]))
+    out = await run_search(client, BASE, ["a"], today=TODAY, source="arxiv")
+    assert "no time filter" not in out
+
+
+@respx.mock
+async def test_category_source_keeps_time_range(client):
+    route = respx.get(f"{BASE}/search").respond(json=_payload([_hit_json("https://x.com/1", "x")]))
+    out = await run_search(client, BASE, ["a"], today=TODAY, source="news", fresh=7)
+    assert route.calls.last.request.url.params["time_range"] == "week"
+    assert "no time filter" not in out
+
+
+WIKI_INFOBOX = {
+    "query": "alan turing", "results": [], "answers": [], "suggestions": [],
+    "unresponsive_engines": [],
+    "infoboxes": [{
+        "infobox": "Alan Turing",
+        "id": "https://en.wikipedia.org/wiki/Alan_Turing",
+        "content": "Alan Mathison Turing was an English mathematician. " * 10,
+        "img_src": "https://upload.wikimedia.org/x.jpg",
+        "urls": [{"title": "Wikipedia", "url": "https://en.wikipedia.org/wiki/Alan_Turing"}],
+        "engine": "wikipedia", "engines": ["wikipedia"],
+    }],
+}
+
+
+@respx.mock
+async def test_wikipedia_infobox_becomes_r1(client):
+    respx.get(f"{BASE}/search").respond(json=WIKI_INFOBOX)
+    out = await run_search(client, BASE, ["alan turing"], today=TODAY, source="wikipedia")
+    assert "No results." not in out and "Infobox:" not in out
+    assert "[r1] Alan Turing\n    https://en.wikipedia.org/wiki/Alan_Turing\n" in out
+    assert "type=encyclopedia engines=wikipedia:1 " in out
+    snippet = out.split("\n")[-1]
+    assert snippet.startswith("    Alan Mathison Turing") and len(snippet.strip()) <= 300
+
+
+@respx.mock
+async def test_wikipedia_infobox_url_from_urls_and_enriched_and_read(client):
+    from websearch_mcp.enrich import Enricher
+
+    data = json.loads(json.dumps(WIKI_INFOBOX))
+    data["infoboxes"][0]["id"] = "Q7251"
+    data["infoboxes"][0]["urls"] = [
+        {"title": "Official", "url": "https://turing.example/"},
+        {"title": "Wikipedia", "url": "https://it.wikipedia.org/wiki/Alan_Turing"}]
+    respx.get(f"{BASE}/search").respond(json=data)
+    respx.get("https://it.wikipedia.org/api/rest_v1/page/summary/Alan_Turing").respond(
+        json={"extract": "Summary from the API."})
+    reader = FakeReader()
+    out, _ = await search_with_meta(client, BASE, ["turing"], today=TODAY, source="wikipedia",
+                                    enricher=Enricher(client), read=1, page_reader=reader)
+    assert "    https://it.wikipedia.org/wiki/Alan_Turing\n" in out
+    assert "    Summary from the API." in out
+    assert reader.calls[0][0] == "https://it.wikipedia.org/wiki/Alan_Turing"
+
+
+@respx.mock
+async def test_wikipedia_infobox_without_wikipedia_url_keeps_line(client):
+    data = json.loads(json.dumps(WIKI_INFOBOX))
+    data["infoboxes"][0]["id"] = "https://www.wikidata.org/wiki/Q7251"
+    data["infoboxes"][0]["urls"] = [{"title": "x", "url": "https://turing.example/"}]
+    respx.get(f"{BASE}/search").respond(json=data)
+    out = await run_search(client, BASE, ["turing"], today=TODAY, source="wikipedia")
+    assert "Infobox: Alan Turing:" in out and "No results." in out
+
+
+@respx.mock
+async def test_web_source_never_synthesizes_from_infobox(client):
+    respx.get(f"{BASE}/search").respond(json=WIKI_INFOBOX)
+    out = await run_search(client, BASE, ["turing"], today=TODAY)
+    assert "Infobox: Alan Turing:" in out and "No results." in out
+
+
+@respx.mock
+async def test_brief_more_from_domain_on_snippet_line(client):
+    respx.get(f"{BASE}/search").respond(json=_payload([
+        _hit_json(f"https://a.com/{i}", f"a{i}") for i in range(3)]))
+    out = await run_search(client, BASE, ["a"], today=TODAY, brief=True)
+    assert "[r2] a1\n    https://a.com/1\n    snippet text +1 more from a.com" in out
+
+
+@respx.mock
+async def test_read_block_header_dropped_and_blank_lines_not_indented(client):
+    respx.get(f"{BASE}/search").respond(200, json=_two_hits())
+    text, _ = await search_with_meta(
+        client, BASE, ["q"], read=1, page_reader=FakeReader(), today=TODAY)
+    assert "(status 200)" not in text
+    assert "\n    meta\n\n    body of https://a.example/1" in text
+    assert not any(l.strip() == "" and l for l in text.splitlines())
+
+
+class RedirectReader(FakeReader):
+    async def __call__(self, url, query, budget):
+        self.calls.append((url, query, budget))
+        return f"== {url}/final (status 200) ==\nmeta\n\nbody", True
+
+
+@respx.mock
+async def test_read_block_keeps_compact_header_after_redirect(client):
+    respx.get(f"{BASE}/search").respond(200, json=_two_hits())
+    text, _ = await search_with_meta(
+        client, BASE, ["q"], read=1, page_reader=RedirectReader(), today=TODAY)
+    assert "\n    == https://a.example/1/final ==\n    meta\n" in text
+
+
+@respx.mock
+async def test_read_replaces_failed_page_with_next_hit(client):
+    respx.get(f"{BASE}/search").respond(200, json=_two_hits())
+    reader = FakeReader(fail={"https://a.example/1"})
+    text, cacheable = await search_with_meta(
+        client, BASE, ["q"], read=1, page_reader=reader, today=TODAY)
+    assert [c[0] for c in reader.calls] == ["https://a.example/1", "https://b.example/2"]
+    assert {c[2] for c in reader.calls} == {6000}
+    assert "error:" not in text
+    assert "    body of https://b.example/2" in text
+    assert text.index("    body of https://b.example/2") > text.index("[r2]")
+    assert cacheable
+
+
+@respx.mock
+async def test_read_at_most_two_extra_attempts_then_error_line(client):
+    items = [_hit_json(f"https://h{i}.example/p", f"h{i}") for i in range(5)]
+    respx.get(f"{BASE}/search").respond(200, json=_payload(items))
+    reader = FakeReader(fail={f"https://h{i}.example/p" for i in range(5)})
+    text, cacheable = await search_with_meta(
+        client, BASE, ["q"], read=1, page_reader=reader, today=TODAY)
+    assert len(reader.calls) == 3
+    assert text.count("error: timeout") == 1
+    assert not cacheable
+
+
+@respx.mock
+async def test_read_skips_unfetchable_urls_without_network(client, monkeypatch):
+    from websearch_mcp import search_tool
+    from websearch_mcp.fetcher import is_fetchable
+
+    assert not is_fetchable("ftp://a.example/x") and not is_fetchable("https:///x")
+    assert is_fetchable("https://a.example/1")
+    monkeypatch.setattr(search_tool, "is_fetchable", lambda u: "a.example" not in u)
+    respx.get(f"{BASE}/search").respond(200, json=_two_hits())
+    reader = FakeReader()
+    await search_with_meta(client, BASE, ["q"], read=1, page_reader=reader, today=TODAY)
+    assert reader.calls[0][0] != "https://a.example/1" and len(reader.calls) == 1
