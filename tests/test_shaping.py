@@ -36,6 +36,7 @@ def test_fresh_to_time_range(days, expected):
         ("https://a.b.example.co.jp/", "example.co.jp"),
         ("http://localhost:8080/", "localhost"),
         ("http://10.1.2.3/x", "10.1.2.3"),
+        ("https://example.com./x", "example.com"),
         ("not a url", ""),
     ],
 )
@@ -100,3 +101,24 @@ def test_stale_domain_cap_after_reorder():
     out = shape(hits, 10, fresh=30)
     assert [h.title for h in out] == ["t2", "t3"]
     assert out[1].more_from_domain == 1
+
+
+def test_more_note_survives_truncation():
+    hits = [H(f"https://a.com/{i}", n=i) for i in range(4)] + [
+        H("https://b.com/1", n=10), H("https://b.com/2", n=11)]
+    out = shape(hits, 1, fresh=None)
+    assert [h.title for h in out] == ["t0"]
+    assert out[0].more_from_domain == 2
+
+
+def test_truncated_hits_not_counted_as_excluded():
+    hits = [H("https://a.com/1", n=1), H("https://a.com/2", n=2), H("https://b.com/1", n=3)]
+    out = shape(hits, 1, fresh=None)
+    assert out[0].more_from_domain == 0
+
+
+def test_unparsable_hosts_not_capped_together():
+    hits = [H(f"https://x/{i}", n=i) for i in range(3)]
+    for h in hits:
+        h.url = f"nohost{h.title}"
+    assert len(shape(hits, 10, fresh=None)) == 3

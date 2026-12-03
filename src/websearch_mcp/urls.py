@@ -65,7 +65,7 @@ _SECOND_LEVEL_SUFFIXES = {
 
 
 def registrable_domain(url: str) -> str:
-    host = domain_of(url)
+    host = domain_of(url).rstrip(".")
     if not host or ":" in host:
         return host
     labels = host.split(".")

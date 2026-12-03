@@ -25,18 +25,23 @@ def shape(
     ordered = [h for h in hits if not h.stale] + [h for h in hits if h.stale]
 
     kept: list[Hit] = []
-    last_kept: dict[str, Hit] = {}
+    keys: dict[int, str] = {}
     counts: dict[str, int] = {}
+    excluded: dict[str, int] = {}
     for h in ordered:
-        dom = registrable_domain(h.url) or h.domain
+        dom = registrable_domain(h.url) or h.url  # unparsable host: never capped together
         counts[dom] = counts.get(dom, 0) + 1
         if counts[dom] <= per_domain:
             kept.append(h)
-            last_kept[dom] = h
+            keys[id(h)] = dom
         else:
-            last_kept[dom].more_from_domain += 1
+            excluded[dom] = excluded.get(dom, 0) + 1
 
     kept = kept[:max_results]
+    # the note goes on the last surviving hit of the domain, so truncation cannot hide it
+    last: dict[str, Hit] = {keys[id(h)]: h for h in kept}
+    for dom, h in last.items():
+        h.more_from_domain = excluded.get(dom, 0)
     for i, h in enumerate(kept, 1):
         h.id = f"r{i}"
     return kept

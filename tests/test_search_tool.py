@@ -257,8 +257,11 @@ async def test_header_default_tz_and_invalid_tz_falls_back_to_utc(client):
 async def test_header_date_computed_in_tz_when_today_not_given(client):
     respx.get(f"{BASE}/search").respond(json=fixture("searxng_news.json"))
     out = await run_search(client, BASE, ["a"], tz="Pacific/Kiritimati")
-    assert out.splitlines()[0].startswith("today: ")
-    assert out.splitlines()[0].endswith("(Pacific/Kiritimati)")
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    expected = datetime.now(ZoneInfo("Pacific/Kiritimati")).date().isoformat()
+    assert out.splitlines()[0] == f"today: {expected} (Pacific/Kiritimati)"
 
 
 @respx.mock
