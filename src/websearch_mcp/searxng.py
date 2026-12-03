@@ -15,7 +15,8 @@ class SearxResponse:
     answers: list[str] = field(default_factory=list)
     infobox: str | None = None
     suggestions: list[str] = field(default_factory=list)
-    unresponsive: list[str] = field(default_factory=list)  # "motore (motivo)"
+    unresponsive: list[str] = field(default_factory=list)  # "engine (reason)"
+    unresponsive_pairs: list[tuple[str, str]] = field(default_factory=list)  # (engine, reason)
 
 
 def _parse_date(value) -> datetime | None:
@@ -49,15 +50,14 @@ def _infobox_text(boxes) -> str | None:
     return text[:INFOBOX_MAX] or None
 
 
-def _unresponsive(items) -> list[str]:
+def _unresponsive(items) -> list[tuple[str, str]]:
     out = []
     for item in items if isinstance(items, list) else []:
         if isinstance(item, (list, tuple)) and item:
-            engine = str(item[0])
             reason = str(item[1]) if len(item) > 1 and item[1] else ""
-            out.append(f"{engine} ({reason})" if reason else engine)
+            out.append((str(item[0]), reason))
         elif isinstance(item, str):
-            out.append(item)
+            out.append((item, ""))
     return out
 
 
@@ -91,6 +91,7 @@ async def query_searxng(
     time_range: str | None,
     language: str,
     engines: list[str] | None = None,
+    disabled_engines: list[str] | None = None,
 ) -> SearxResponse:
     params = {
         "q": q,
@@ -102,6 +103,9 @@ async def query_searxng(
         params["engines"] = ",".join(engines)
     else:
         params["categories"] = categories
+        if disabled_engines:
+            # Entries are "<engine name>__<category>"; the bare name has no effect.
+            params["disabled_engines"] = ",".join(disabled_engines)
     if time_range is not None:
         params["time_range"] = time_range
     resp = await client.get(
@@ -138,10 +142,12 @@ async def query_searxng(
 
     answers = [t for a in data.get("answers") or [] if (t := _answer_text(a))]
     suggestions = [s for s in data.get("suggestions") or [] if isinstance(s, str)]
+    pairs = _unresponsive(data.get("unresponsive_engines"))
     return SearxResponse(
         results=results,
         answers=answers,
         infobox=_infobox_text(data.get("infoboxes")),
         suggestions=suggestions,
-        unresponsive=_unresponsive(data.get("unresponsive_engines")),
+        unresponsive=[f"{n} ({r})" if r else n for n, r in pairs],
+        unresponsive_pairs=pairs,
     )

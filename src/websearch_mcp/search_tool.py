@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from .engine_health import EngineHealth, format_paused
 from .ranking import rank
 from .urls import registrable_domain
 from .searxng import SearxResponse, query_searxng
@@ -15,21 +16,30 @@ TIME_RANGES = {None, "day", "week", "month", "year"}
 
 @dataclass(frozen=True)
 class Source:
-    engines: list[str] | None = None  # explicit engines (sent without categories)
+    engines: tuple[str, ...] | None = None  # explicit engines (sent without categories)
     category: str | None = None  # fixed category; None = use the categories param
     query_suffix: str = ""  # appended to the upstream query only
 
 
 SOURCES: dict[str, Source] = {
     "web": Source(),
-    "github": Source(engines=["github"]),
-    "wikipedia": Source(engines=["wikipedia"]),
+    "github": Source(engines=("github",)),
+    "wikipedia": Source(engines=("wikipedia",)),
     # No reddit engine in SearXNG: general search restricted by a site: filter.
     "reddit": Source(category="general", query_suffix=" site:reddit.com"),
-    "stackoverflow": Source(engines=["stackoverflow"]),
-    "arxiv": Source(engines=["arxiv"]),
+    "stackoverflow": Source(engines=("stackoverflow",)),
+    "arxiv": Source(engines=("arxiv",)),
     "news": Source(category="news"),
 }
+
+
+def _effective(
+    src: Source, categories: str
+) -> tuple[tuple[str, ...] | None, str | None]:
+    """(engines, category) actually sent upstream; engines exclude categories."""
+    if src.engines:
+        return src.engines, None
+    return None, src.category or categories
 
 
 def _reason(exc: BaseException) -> str:
@@ -94,6 +104,7 @@ async def search_with_meta(
     today: date | None = None,
     tz: str = "UTC",
     source: str = "web",
+    health: EngineHealth | None = None,
 ) -> tuple[str, bool]:
     """Return (text, cacheable): partial or failed results must not be cached."""
     error = _validate(queries, time_range, max_results, fresh, source)
@@ -110,17 +121,27 @@ async def search_with_meta(
             notes.append(f"time_range ignored: fresh={fresh}")
         time_range = fresh_to_time_range(fresh)
 
+    engines, category = _effective(src, categories)
+    paused_before = health.paused() if health else {}
+    send_engines = list(health.allowed(list(engines))) if health and engines else (
+        list(engines) if engines else None
+    )
+    disabled = None
+    if paused_before and category:
+        disabled = [f"{n}__{c}" for n in paused_before for c in category.split(",")]
+
     outcomes = await asyncio.gather(
         *(
             query_searxng(
                 client,
                 base_url,
-                q + src.query_suffix,
+                q.rstrip() + src.query_suffix,
                 i,
-                src.category or categories,
+                category or categories,
                 time_range,
                 language,
-                src.engines,
+                send_engines,
+                disabled,
             )
             for i, q in enumerate(queries)
         ),
@@ -141,6 +162,13 @@ async def search_with_meta(
         return f"No engine responded: {reasons}", False
 
     raw = [r for resp in ok for r in resp.results]
+    paused_now: dict[str, float] = {}
+    if health:
+        health.record(
+            {n for resp in ok for n, _ in resp.unresponsive_pairs},
+            {r.engine for r in raw},
+        )
+        paused_now = health.paused()
     hits = shape(rank(raw, queries, None, today), max_results, fresh)
 
     parts: list[str] = ['\n'.join(notes)]
@@ -191,6 +219,13 @@ async def search_with_meta(
     unresponsive = _merge([r.unresponsive for r in ok])
     if unresponsive:
         parts.append("Unresponsive engines: " + "; ".join(unresponsive))
+    if paused_now:
+        parts.append(format_paused(paused_now))
     parts.extend(failures)
-    cacheable = not failures and not (unresponsive and not hits)
+    cacheable = (
+        not failures
+        and not (unresponsive and not hits)
+        and not paused_before
+        and not paused_now
+    )
     return "\n\n".join(parts), cacheable
