@@ -18,6 +18,7 @@ class EngineHealth:
         self._fails: dict[str, int] = {}
         self._until: dict[str, float] = {}
         self._answerers: dict[str, set[str]] = {}  # category -> engines seen answering
+        self._seen: dict[str, set[str]] = {}  # category -> engines seen failing or answering
 
     def record(
         self, failed: set[str], answered: set[str], category: str | None = None
@@ -30,6 +31,7 @@ class EngineHealth:
         if category:
             for c in _categories(category):
                 self._answerers.setdefault(c, set()).update(answered)
+                self._seen.setdefault(c, set()).update(failed | answered)
         for name in answered:
             self._fails.pop(name, None)
             self._until.pop(name, None)
@@ -47,17 +49,29 @@ class EngineHealth:
     def disabled_for(self, category: str) -> list[str]:
         """Paused engines to disable in a category search.
 
-        Only engines seen answering in that category count, and the last
-        answering engine is never removed: if all are paused, the one whose
-        pause ends soonest stays active.
+        Every paused engine seen in that category is disabled, also those that
+        never answered (saves their timeouts). The last answering engine is
+        never removed: if all of the category's answerers are paused, the one
+        whose pause ends soonest stays active.
         """
         paused = self.paused()
-        seen = self._answerers.get(category, set())
+        seen = self._seen.get(category, set())
+        answerers = self._answerers.get(category, set())
         disabled = [n for n in paused if n in seen]
-        if disabled and len(disabled) == len(seen):
-            keep = min(disabled, key=lambda n: paused[n])
-            disabled.remove(keep)
+        paused_answerers = [n for n in disabled if n in answerers]
+        if answerers and len(paused_answerers) == len(answerers):
+            disabled.remove(min(paused_answerers, key=lambda n: paused[n]))
         return disabled
+
+    def paused_losses(
+        self, category: str | None, engines: list[str] | None
+    ) -> dict[str, float]:
+        """Paused engines whose absence costs results in this request: answerers
+        of the category, or engines of the request's explicit list."""
+        relevant: set[str] = set(engines or ())
+        for c in _categories(category or ""):
+            relevant |= self._answerers.get(c, set())
+        return {n: s for n, s in self.paused().items() if n in relevant}
 
     def allowed(self, engines: list[str]) -> list[str]:
         """Drop paused engines; never return an empty list."""

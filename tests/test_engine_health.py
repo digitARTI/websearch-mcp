@@ -91,14 +91,14 @@ async def test_search_pauses_after_three_requests_and_reports(client, clock):
     for _ in range(3):
         out, cacheable = await search_with_meta(client, BASE, ["q"], health=h)
     assert "Paused engines: google news (300s left)" in out
-    assert not cacheable
+    assert cacheable  # a pause alone does not block caching (Ruling 10)
     assert "disabled_engines" not in route.calls[0].request.url.params
     clock.t += 0.5
     out, cacheable = await search_with_meta(client, BASE, ["q"], health=h)
     params = route.calls.last.request.url.params
     assert params["disabled_engines"] == "google news__general"
     assert "(300s left)" in out  # 299.5 rounded up
-    assert not cacheable
+    assert cacheable
 
 
 @respx.mock
@@ -128,7 +128,8 @@ async def test_single_engine_source_never_emptied_but_reported(client, clock):
     assert params["engines"] == "github"
     assert "disabled_engines" not in params
     assert "github" not in h.paused()  # answered -> pause cleared
-    assert not cacheable  # was paused during the request
+    assert "Paused engines" not in out
+    assert cacheable
 
 
 @respx.mock
@@ -240,3 +241,57 @@ async def test_category_guard_keeps_one_answerer(client, clock):
     out, _ = await search_with_meta(client, BASE, ["q"], health=h)
     assert route.calls.last.request.url.params["disabled_engines"] == "duckduckgo__general"
     assert "duckduckgo (" in out and "google cse (" in out.split("Paused engines:")[1]
+
+
+@respx.mock
+async def test_never_answering_engine_is_disabled_silently(client, clock):
+    h = EngineHealth(clock=clock)
+    route = respx.get(f"{BASE}/search").respond(json=_resp(failing=["wikidata"]))
+    outs = []
+    for _ in range(4):
+        outs.append(await search_with_meta(client, BASE, ["q"], health=h))
+    assert "wikidata" in h.paused()
+    assert "disabled_engines" not in route.calls[2].request.url.params
+    assert route.calls[3].request.url.params["disabled_engines"] == "wikidata__general"
+    for out, cacheable in outs:
+        assert "Paused engines" not in out
+        assert cacheable
+
+
+@respx.mock
+async def test_paused_line_only_for_answerers_of_the_category(client, clock):
+    h = _paused_health(clock, "duckduckgo")  # answered in general, then paused
+    respx.get(f"{BASE}/search").respond(json=_resp())
+    out, _ = await search_with_meta(client, BASE, ["q"], health=h)
+    assert "Paused engines: duckduckgo (300s left)" in out
+    out, _ = await search_with_meta(client, BASE, ["q"], source="news", health=h)
+    assert "Paused engines" not in out
+
+
+@respx.mock
+async def test_paused_line_for_explicit_engine_list(client, clock):
+    h = EngineHealth(clock=clock)
+    for _ in range(3):
+        h.record({"arxiv", "github"}, set())  # never answered anywhere
+    respx.get(f"{BASE}/search").respond(json=_resp("other"))
+    out, _ = await search_with_meta(client, BASE, ["q"], source="arxiv", health=h)
+    assert "github" in h.paused()
+    assert "Paused engines: arxiv (" in out and "github" not in out.split("Paused")[1]
+
+
+def test_disabled_for_includes_seen_failing_engines(clock):
+    h = EngineHealth(clock=clock)
+    h.record(set(), {"google cse"}, "general")
+    for _ in range(3):
+        h.record({"wikidata", "duckduckgo"}, {"google cse"}, "general")
+    assert sorted(h.disabled_for("general")) == ["duckduckgo", "wikidata"]
+    assert h.disabled_for("news") == []
+
+
+def test_keep_one_guard_ignores_never_answering_engines(clock):
+    h = EngineHealth(clock=clock)
+    h.record(set(), {"a", "b"}, "general")
+    for _ in range(3):
+        h.record({"a", "b", "wikidata"}, set(), "general")
+    h._until["a"] += 5  # b expires first
+    assert sorted(h.disabled_for("general")) == ["a", "wikidata"]

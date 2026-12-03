@@ -198,7 +198,6 @@ async def search_with_meta(
         notes.append(f"fresh: no time filter for source={source}, stale marking only")
 
     engines, category = _effective(src, categories)
-    paused_before = health.paused() if health else {}
     send_engines = list(engines) if engines else None
     if health and send_engines:
         send_engines = health.allowed(send_engines)
@@ -247,7 +246,7 @@ async def search_with_meta(
             {r.engine for r in raw},
             category,
         )
-        paused_now = health.paused()
+        paused_now = health.paused_losses(category, list(engines) if engines else None)
     infobox_hit = False
     if source == "wikipedia" and not raw:
         raw = [r.infobox_result for r in ok if r.infobox_result]
@@ -331,8 +330,6 @@ async def search_with_meta(
     cacheable = (
         not failures
         and not (unresponsive and not hits)
-        and not paused_before
-        and not paused_now
         and not page_failed
         and not enrich_notes
     )
