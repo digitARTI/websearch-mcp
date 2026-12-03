@@ -1,0 +1,44 @@
+[project]
+name = "websearch-mcp"
+version = "0.1.0"
+description = "Free MCP web search (SearXNG) with deterministic ranking and safe fetch"
+readme = "README.md"
+license = "MIT"
+authors = [
+    { name = "digitARTI", email = "info@digitarti.it" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.29.0",
+    "mcp>=2.3.0",
+    "pypdf>=7.2.0",
+    "trafilatura>=2.4.0",
+    "uvicorn>=0.55.0",
+]
+
+[project.scripts]
+websearch-mcp = "websearch_mcp.server:main"
+
+[build-system]
+requires = ["uv_build>=0.11.21,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "respx>=0.23.1",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+filterwarnings = [
+    "ignore:SOCKS support in urllib3:urllib3.exceptions.DependencyWarning",
+]
+
+[project.urls]
+Homepage = "https://github.com/digitARTI/websearch-mcp"
+Repository = "https://github.com/digitARTI/websearch-mcp"
+Issues = "https://github.com/digitARTI/websearch-mcp/issues"

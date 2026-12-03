@@ -1,0 +1,29 @@
+use_default_settings: true
+
+general:
+  # required by the wikipedia/wikidata engines (sent to Wikimedia; generic project URL, no personal data)
+  contact_url: https://github.com/searxng/searxng
+
+server:
+  limiter: false
+  public_instance: false
+  # secret_key comes from the SEARXNG_SECRET environment variable
+
+search:
+  formats: [html, json]
+
+outgoing:
+  request_timeout: 3.0
+
+engines:
+  - name: wikipedia
+    disabled: false
+  - name: github
+    disabled: false
+  - name: stackoverflow
+    disabled: false
+  - name: arxiv
+    disabled: false
+  # brave returns host-less "http:///go/v1/..." tracking URLs in this SearXNG version
+  - name: brave
+    disabled: true

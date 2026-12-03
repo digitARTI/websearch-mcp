@@ -1,0 +1,32 @@
+# Usage: cp .env.example .env, fill in the secrets, then: docker compose up -d --build
+name: websearch-mcp
+
+services:
+  searxng:
+    image: searxng/searxng:2026.11.18-b867c56a5
+    restart: unless-stopped
+    # no `ports`: reachable only from the websearch service on the compose network
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?SEARXNG_SECRET is not set - copy .env.example to .env and fill it in}
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+
+  websearch:
+    build:
+      context: .
+    restart: unless-stopped
+    # binds to loopback unless BIND_ADDR is set; the token is mandatory when exposed
+    ports: ["${BIND_ADDR:-127.0.0.1}:${PORT:-8790}:8790"]
+    environment:
+      # PORT in .env only selects the host port; the app always listens on 8790 inside the container
+      PORT: "8790"
+      WEBSEARCH_TOKEN: ${WEBSEARCH_TOKEN:?WEBSEARCH_TOKEN is not set - copy .env.example to .env and fill it in}
+      SEARXNG_URL: http://searxng:8080
+    depends_on: [searxng]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

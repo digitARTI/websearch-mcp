@@ -1,0 +1,19 @@
+{
+  "query": "python asyncio tutorial",
+  "number_of_results": 0,
+  "results": [
+    {"url": "https://docs.python.org/3/library/asyncio.html", "title": "asyncio - Asynchronous I/O", "content": "asyncio is a library to write concurrent code using the async/await syntax. Python asyncio tutorial reference.", "engine": "google", "engines": ["google", "bing"], "positions": [1, 2], "score": 4.0, "category": "general", "publishedDate": null},
+    {"url": "https://realpython.com/async-io-python/", "title": "Async IO in Python: A Complete Walkthrough", "content": "A tutorial on asyncio in Python.", "engine": "bing", "engines": ["bing"], "positions": [1], "score": 1.0, "category": "general", "publishedDate": "2026-11-30T10:00:00Z"},
+    {"url": "https://example.org/blog/asyncio-intro", "title": "Intro to asyncio", "content": "A short blog post.", "engine": "duckduckgo", "engines": ["duckduckgo", "google"], "positions": [1, 3], "score": 2.0, "category": "general", "publishedDate": null}
+  ],
+  "answers": [
+    {"answer": "asyncio is Python's standard async library", "url": "https://docs.python.org/3/library/asyncio.html"},
+    "Older style string answer"
+  ],
+  "corrections": [],
+  "infoboxes": [
+    {"infobox": "asyncio", "id": "https://en.wikipedia.org/wiki/Asyncio", "content": "asyncio is a library to write concurrent code.", "urls": [{"title": "Wikipedia", "url": "https://en.wikipedia.org/wiki/Asyncio"}], "engine": "wikidata"}
+  ],
+  "suggestions": ["python asyncio gather", "python asyncio example"],
+  "unresponsive_engines": [["brave", "HTTP error"], ["qwant", "timeout"]]
+}

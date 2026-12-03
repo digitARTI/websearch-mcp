@@ -1,0 +1,13 @@
+{
+  "query": "ollama release",
+  "number_of_results": 0,
+  "results": [
+    {"url": "https://news.example.com/ollama-new-release", "title": "Ollama ships new release", "content": "Ollama released a new version today.", "engine": "google news", "engines": ["google news"], "positions": [1], "score": 1.0, "category": "news", "publishedDate": "2026-11-30T08:00:00+00:00"},
+    {"url": "https://news.example.com/old-story", "title": "Older Ollama story", "content": "Something from earlier.", "engine": "google news", "engines": ["google news", "bing news"], "positions": [2, 1], "score": 2.0, "category": "news", "publishedDate": "not-a-date"}
+  ],
+  "answers": [],
+  "corrections": [],
+  "infoboxes": [],
+  "suggestions": [],
+  "unresponsive_engines": []
+}
