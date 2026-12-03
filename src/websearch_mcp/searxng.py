@@ -7,7 +7,6 @@ from .models import RawResult
 
 TIMEOUT_S = 10.0
 INFOBOX_MAX = 500
-INFOBOX_SNIPPET_MAX = 300
 
 
 @dataclass
@@ -18,8 +17,6 @@ class SearxResponse:
     suggestions: list[str] = field(default_factory=list)
     unresponsive: list[str] = field(default_factory=list)  # "engine (reason)"
     unresponsive_pairs: list[tuple[str, str]] = field(default_factory=list)  # (engine, reason)
-    # The first infobox as a wikipedia result (url on *.wikipedia.org), else None.
-    infobox_result: RawResult | None = None
 
 
 def _parse_date(value) -> datetime | None:
@@ -51,44 +48,6 @@ def _infobox_text(boxes) -> str | None:
     content = str(box.get("content") or "").strip()
     text = f"{title}: {content}" if title and content else (title or content)
     return text[:INFOBOX_MAX] or None
-
-
-def _wikipedia_url(value) -> str | None:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        parsed = httpx.URL(value)
-    except Exception:
-        return None
-    host = parsed.host.lower()
-    if parsed.scheme not in ("http", "https") or not (
-        host == "wikipedia.org" or host.endswith(".wikipedia.org")
-    ):
-        return None
-    return value
-
-
-def _infobox_result(boxes, query_idx: int) -> RawResult | None:
-    """SearXNG often answers engines=wikipedia with only an infobox: make it a result."""
-    if not isinstance(boxes, list) or not boxes or not isinstance(boxes[0], dict):
-        return None
-    box = boxes[0]
-    url = _wikipedia_url(box.get("id"))
-    if url is None:
-        links = box.get("urls") if isinstance(box.get("urls"), list) else []
-        url = next(
-            (u for link in links if isinstance(link, dict)
-             and (u := _wikipedia_url(link.get("url")))),
-            None,
-        )
-    title = str(box.get("infobox") or "").strip()
-    if url is None or not title:
-        return None
-    content = " ".join(str(box.get("content") or "").split())[:INFOBOX_SNIPPET_MAX]
-    return RawResult(
-        url=url, title=title, snippet=content, engine="wikipedia", rank=1,
-        query_idx=query_idx,
-    )
 
 
 def _unresponsive(items) -> list[tuple[str, str]]:
@@ -191,5 +150,4 @@ async def query_searxng(
         suggestions=suggestions,
         unresponsive=[f"{n} ({r})" if r else n for n, r in pairs],
         unresponsive_pairs=pairs,
-        infobox_result=_infobox_result(data.get("infoboxes"), query_idx),
     )

@@ -21,7 +21,7 @@ PAGE_CACHE_MAX = 512
 SEARCH_DESCRIPTION = (
     "Free web search (private SearXNG). Results carry objective signals (engines, RRF, "
     "lexical match, source type, age): signals, not verdicts, so judge relevance and "
-    "reliability yourself. source: github, wikipedia, reddit, stackoverflow, arxiv, news "
+    "reliability yourself. source: github, reddit, stackoverflow, arxiv, news "
     "(default web). fresh=days for prices, versions, news, latest/current. read=1-3 "
     "returns the best passages of the top results, saving fetch calls. brief=true "
     "drops signals. Flow: search 1-3 phrasings, read or fetch the best, cite URLs."

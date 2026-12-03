@@ -26,8 +26,8 @@
 | Parameter | Default | Notes |
 |---|---|---|
 | `queries` | required | 1 to 5 phrasings of the same question, run in parallel and merged |
-| `source` | `web` | `web`, `github`, `wikipedia`, `reddit`, `stackoverflow`, `arxiv`, `news`. Other values query only that source's engines and ignore `categories` (the output says so). `reddit` is a general search with `site:reddit.com` added to every query: SearXNG 2026.11 has no Reddit engine |
-| `fresh` | none | days (1 to 3650). Asks SearXNG for the narrowest `time_range` that covers them (up to 1 day: `day`, 7: `week`, 31: `month`, 366: `year`, more: no filter). Results with a known date older than `fresh` days stay but are marked `stale` and listed after the others. Wins over `time_range` (the output says so). With `github`, `wikipedia`, `stackoverflow`, `arxiv` no time filter is sent (those engines would return nothing), only `stale` marking applies, and the output says so |
+| `source` | `web` | `web`, `github`, `reddit`, `stackoverflow`, `arxiv`, `news`. Other values query only that source's engines and ignore `categories` (the output says so). `reddit` is a general search with `site:reddit.com` added to every query: SearXNG 2026.11 has no Reddit engine |
+| `fresh` | none | days (1 to 3650). Asks SearXNG for the narrowest `time_range` that covers them (up to 1 day: `day`, 7: `week`, 31: `month`, 366: `year`, more: no filter). Results with a known date older than `fresh` days stay but are marked `stale` and listed after the others. Wins over `time_range` (the output says so). With `github`, `stackoverflow`, `arxiv` no time filter is sent (those engines would return nothing), only `stale` marking applies, and the output says so |
 | `read` | `0` | 0 to 3. Reads the top N results and puts their best passages for your queries under each one (6000 characters shared between pages). A page that fails or is not a 2xx answer is replaced by the next result (at most 2 extra tries) |
 | `brief` | `false` | one entry per result: title, URL, snippet. No signals line |
 | `categories` | `general` | SearXNG category, e.g. `it`, `science`, `news` |
@@ -70,7 +70,7 @@ search {"queries": ["asyncio taskgroup example"], "read": 2}
 Notes:
 
 - `fresh` works mostly through SearXNG's `time_range`. Most results (news engines in particular) carry no publication date, so `stale` marking only applies to the minority that do; undated results are never marked.
-- `source: github` adds stars, forks, language, last push and license for the first three repositories, and the first repository's latest release, from the unauthenticated GitHub API (60 requests per hour per IP). `source: wikipedia` adds the page summary; when SearXNG returns the article only as an infobox, it is listed as `r1`. These calls have a 5 s timeout and fail silently, apart from a one-line `GitHub data skipped: ...` note when the rate limit is hit.
+- `source: github` adds stars, forks, language, last push and license for the first three repositories, and the first repository's latest release, from the unauthenticated GitHub API (60 requests per hour per IP). These calls have a 5 s timeout and fail silently, apart from a one-line `GitHub data skipped: ...` note when the rate limit is hit.
 - Engines that fail in 3 consecutive searches are paused for 5 minutes, for every `source`; the pause is global, not per source. Paused engines are left out of the search, but the last engine that gives results in a category, or a source's last engine, is kept. A `Paused engines:` line appears only when a paused engine normally gives results for that search; engines that never answer are paused silently.
 - A search is not cached when a query failed, when engines were unresponsive and nothing was found, when a read page failed with no replacement, or when GitHub data was skipped for the rate limit. This applies to every `source`.
 

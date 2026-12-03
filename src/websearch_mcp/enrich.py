@@ -1,4 +1,4 @@
-"""Free enrichment from GitHub's and Wikipedia's public APIs (no keys, no accounts)."""
+"""Free enrichment from GitHub's public API (no keys, no accounts)."""
 import asyncio
 import json
 import math
@@ -17,7 +17,6 @@ CACHE_TTL = 3600
 CALL_TIMEOUT = 5.0
 MAX_ITEMS = 3
 RATE_FLOOR = 5  # skip GitHub when fewer requests than this remain
-EXTRACT_MAX = 600
 
 # github.com/<owner>/... paths that are site sections, not user or org names.
 RESERVED_OWNERS = frozenset({
@@ -33,8 +32,6 @@ _GH_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 REPO_FIELDS = ("stargazers_count", "forks_count", "language", "pushed_at", "license",
                "archived", "description")
 RELEASE_FIELDS = ("tag_name", "published_at")
-SUMMARY_FIELDS = ("extract",)
-_WIKI_HOST = re.compile(r"^([a-z]{2,3}(?:-[a-z0-9]+)*|simple)(?:\.m)?\.wikipedia\.org$")
 
 
 def parse_repo(url: str) -> tuple[str, str] | None:
@@ -56,21 +53,6 @@ def parse_repo(url: str) -> tuple[str, str] | None:
         if not _GH_NAME.match(name) or name in (".", ".."):
             return None
     return owner, repo
-
-
-def parse_wikipedia(url: str) -> tuple[str, str] | None:
-    """(language host, percent-encoded title) for a wikipedia article URL."""
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return None
-    m = _WIKI_HOST.match((parts.hostname or "").lower())
-    if not m or m.group(1) == "www" or not parts.path.startswith("/wiki/"):
-        return None
-    title = parts.path[len("/wiki/"):].replace("/", "%2F")
-    if not title:
-        return None
-    return f"{m.group(1)}.wikipedia.org", title
 
 
 def _slim(data, fields: tuple[str, ...]):
@@ -189,29 +171,6 @@ class Enricher:
             return_exceptions=True,
         )
         return [self._rate_note()] if self._rate_limited() else []
-
-    # --- Wikipedia ---------------------------------------------------------
-    async def wikipedia(self, hits: list[Hit]) -> None:
-        targets: dict[str, Hit] = {}
-        for h in hits:
-            parsed = parse_wikipedia(h.url)
-            if parsed:
-                host, title = parsed
-                targets.setdefault(
-                    f"https://{host}/api/rest_v1/page/summary/{title}", h
-                )
-            if len(targets) == MAX_ITEMS:
-                break
-
-        async def one(api_url: str, hit: Hit) -> None:
-            data = await self._get(api_url, "application/json", SUMMARY_FIELDS)
-            extract = data.get("extract") if isinstance(data, dict) else None
-            if isinstance(extract, str) and extract.strip():
-                hit.snippet = " ".join(extract.split())[:EXTRACT_MAX]
-
-        await asyncio.gather(
-            *(one(u, h) for u, h in targets.items()), return_exceptions=True
-        )
 
 
 def _repo_line(data: dict, release) -> str:

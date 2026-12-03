@@ -28,7 +28,6 @@ class Source:
 SOURCES: dict[str, Source] = {
     "web": Source(domain_cap=True),
     "github": Source(engines=("github",)),
-    "wikipedia": Source(engines=("wikipedia",)),
     # No reddit engine in SearXNG: general search restricted by a site: filter.
     "reddit": Source(category="general", query_suffix=" site:reddit.com"),
     "stackoverflow": Source(engines=("stackoverflow",)),
@@ -193,7 +192,7 @@ async def search_with_meta(
             notes.append(f"time_range ignored: fresh={fresh}")
         time_range = fresh_to_time_range(fresh)
     if src.engines and time_filter_given:
-        # SearXNG skips engines without time-range support (github, wikipedia, ...).
+        # SearXNG skips engines without time-range support (github, stackoverflow, arxiv).
         time_range = None
         notes.append(f"fresh: no time filter for source={source}, stale marking only")
 
@@ -247,10 +246,6 @@ async def search_with_meta(
             category,
         )
         paused_now = health.paused_losses(category, list(engines) if engines else None)
-    infobox_hit = False
-    if source == "wikipedia" and not raw:
-        raw = [r.infobox_result for r in ok if r.infobox_result]
-        infobox_hit = bool(raw)
     hits = shape(
         rank(raw, queries, None, today), max_results, fresh,
         per_domain=2 if src.domain_cap else None,
@@ -261,8 +256,6 @@ async def search_with_meta(
         try:
             if source == "github":
                 enrich_notes = await enricher.github(hits)
-            elif source == "wikipedia":
-                await enricher.wikipedia(hits)
         except Exception:  # enrichment must never fail the search
             enrich_notes = []
 
@@ -276,7 +269,7 @@ async def search_with_meta(
     if answers:
         parts.append("Direct answers:\n" + "\n".join(f"- {a}" for a in answers))
     infobox = next((r.infobox for r in ok if r.infobox), None)
-    if infobox and not infobox_hit:
+    if infobox:
         parts.append(f"Infobox: {infobox}")
 
     if hits:

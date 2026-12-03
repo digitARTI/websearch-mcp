@@ -362,7 +362,7 @@ async def test_full_format_more_from_domain_on_signals_line(client):
     assert "more from" not in sig[0]
 
 
-@pytest.mark.parametrize("source", ["github", "wikipedia", "stackoverflow", "arxiv"])
+@pytest.mark.parametrize("source", ["github", "stackoverflow", "arxiv"])
 @respx.mock
 async def test_source_engines_sent_without_categories(client, source):
     route = respx.get(f"{BASE}/search").respond(json=fixture("searxng_general.json"))
@@ -405,7 +405,7 @@ async def test_source_web_uses_categories_param(client):
 async def test_source_unknown_is_validation_error(client):
     route = respx.get(f"{BASE}/search").respond(json={})
     out = await run_search(client, BASE, ["a"], source="bogus")
-    assert out.startswith("Error: source must be one of web, github, wikipedia")
+    assert out.startswith("Error: source must be one of web, github, reddit")
     assert "arxiv" in out and "news" in out
     assert not route.called
 
@@ -554,47 +554,6 @@ WIKI_INFOBOX = {
         "engine": "wikipedia", "engines": ["wikipedia"],
     }],
 }
-
-
-@respx.mock
-async def test_wikipedia_infobox_becomes_r1(client):
-    respx.get(f"{BASE}/search").respond(json=WIKI_INFOBOX)
-    out = await run_search(client, BASE, ["alan turing"], today=TODAY, source="wikipedia")
-    assert "No results." not in out and "Infobox:" not in out
-    assert "[r1] Alan Turing\n    https://en.wikipedia.org/wiki/Alan_Turing\n" in out
-    assert "type=encyclopedia engines=wikipedia:1 " in out
-    snippet = out.split("\n")[-1]
-    assert snippet.startswith("    Alan Mathison Turing") and len(snippet.strip()) <= 300
-
-
-@respx.mock
-async def test_wikipedia_infobox_url_from_urls_and_enriched_and_read(client):
-    from websearch_mcp.enrich import Enricher
-
-    data = json.loads(json.dumps(WIKI_INFOBOX))
-    data["infoboxes"][0]["id"] = "Q7251"
-    data["infoboxes"][0]["urls"] = [
-        {"title": "Official", "url": "https://turing.example/"},
-        {"title": "Wikipedia", "url": "https://it.wikipedia.org/wiki/Alan_Turing"}]
-    respx.get(f"{BASE}/search").respond(json=data)
-    respx.get("https://it.wikipedia.org/api/rest_v1/page/summary/Alan_Turing").respond(
-        json={"extract": "Summary from the API."})
-    reader = FakeReader()
-    out, _ = await search_with_meta(client, BASE, ["turing"], today=TODAY, source="wikipedia",
-                                    enricher=Enricher(client), read=1, page_reader=reader)
-    assert "    https://it.wikipedia.org/wiki/Alan_Turing\n" in out
-    assert "    Summary from the API." in out
-    assert reader.calls[0][0] == "https://it.wikipedia.org/wiki/Alan_Turing"
-
-
-@respx.mock
-async def test_wikipedia_infobox_without_wikipedia_url_keeps_line(client):
-    data = json.loads(json.dumps(WIKI_INFOBOX))
-    data["infoboxes"][0]["id"] = "https://www.wikidata.org/wiki/Q7251"
-    data["infoboxes"][0]["urls"] = [{"title": "x", "url": "https://turing.example/"}]
-    respx.get(f"{BASE}/search").respond(json=data)
-    out = await run_search(client, BASE, ["turing"], today=TODAY, source="wikipedia")
-    assert "Infobox: Alan Turing:" in out and "No results." in out
 
 
 @respx.mock

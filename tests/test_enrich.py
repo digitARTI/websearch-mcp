@@ -4,7 +4,7 @@ import httpx
 import pytest
 import respx
 
-from websearch_mcp.enrich import Enricher, parse_repo, parse_wikipedia
+from websearch_mcp.enrich import Enricher, parse_repo
 from websearch_mcp.models import Hit
 from websearch_mcp.search_tool import run_search, search_with_meta
 
@@ -58,15 +58,6 @@ def test_parse_repo():
                 "https://github.com/psf", "https://github.com/", "https://example.com/a/b",
                 "https://github.com/marketplace/foo", "https://github.com/sponsors/x"):
         assert parse_repo(bad) is None
-
-
-def test_parse_wikipedia():
-    assert parse_wikipedia("https://en.wikipedia.org/wiki/Python_(language)") == (
-        "en.wikipedia.org", "Python_(language)")
-    assert parse_wikipedia("https://it.m.wikipedia.org/wiki/Caff%C3%A8#x") == (
-        "it.wikipedia.org", "Caff%C3%A8")
-    assert parse_wikipedia("https://en.wikipedia.org/w/index.php?x=1") is None
-    assert parse_wikipedia("https://example.com/wiki/X") is None
 
 
 @respx.mock
@@ -184,24 +175,6 @@ async def test_api_responses_cached_one_hour(client):
 
 
 @respx.mock
-async def test_wikipedia_non_english_host_and_cap(client):
-    route = respx.get("https://it.wikipedia.org/api/rest_v1/page/summary/Caff%C3%A8").respond(
-        json={"extract": "x" * 900})
-    h = hit("https://it.m.wikipedia.org/wiki/Caff%C3%A8")
-    await Enricher(client).wikipedia([h])
-    assert h.snippet == "x" * 600
-    assert route.calls.last.request.headers["user-agent"] == UA
-
-
-@respx.mock
-async def test_wikipedia_404_keeps_snippet(client):
-    respx.get(url__regex=r".*wikipedia\.org/api.*").respond(404)
-    h = hit("https://en.wikipedia.org/wiki/Nope")
-    await Enricher(client).wikipedia([h])
-    assert h.snippet == "engine snippet"
-
-
-@respx.mock
 async def test_search_github_renders_extra_line_and_brief(client):
     respx.get(f"{BASE}/search").respond(json=payload([item("https://github.com/a/b")]))
     respx.get(f"{GH}/a/b").respond(json=REPO)
@@ -241,16 +214,6 @@ async def test_search_web_source_makes_no_enrichment_calls(client):
     assert "stars=" not in out
 
 
-@respx.mock
-async def test_search_wikipedia_replaces_snippet(client):
-    respx.get(f"{BASE}/search").respond(
-        json=payload([item("https://en.wikipedia.org/wiki/Python")]))
-    respx.get("https://en.wikipedia.org/api/rest_v1/page/summary/Python").respond(
-        json={"extract": "Python is a language."})
-    out = await run_search(client, BASE, ["q"], source="wikipedia", enricher=Enricher(client))
-    assert "    Python is a language." in out and "snippet text" not in out
-
-
 @pytest.mark.parametrize("bad", ["inf", "nan", "-inf"])
 @respx.mock
 async def test_non_finite_reset_uses_one_hour(client, monkeypatch, bad):
@@ -282,14 +245,11 @@ async def test_cache_keeps_only_used_fields(client):
                                          "license": {"spdx_id": "MIT", "url": "u" * 300}})
     respx.get(f"{GH}/a/b/releases/latest").respond(
         json={"tag_name": "v1", "published_at": "2026-01-01T00:00:00Z", "body": "b" * 900})
-    respx.get("https://en.wikipedia.org/api/rest_v1/page/summary/X").respond(
-        json={"extract": "Ex.", "content_urls": {"desktop": "d" * 400}})
     e = Enricher(client)
     h = hit("https://github.com/a/b")
     await e.github([h])
-    await e.wikipedia([hit("https://en.wikipedia.org/wiki/X")])
     cached = "".join(v for _, v in e._cache._data.values())
-    assert "owner" not in cached and "body" not in cached and "content_urls" not in cached
+    assert "owner" not in cached and "body" not in cached
     assert '"url"' not in cached
     h2 = hit("https://github.com/a/b")
     await e.github([h2])  # from cache
