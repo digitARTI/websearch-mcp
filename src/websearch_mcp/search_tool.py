@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -12,6 +13,25 @@ from .shaping import fresh_to_time_range, shape
 TIME_RANGES = {None, "day", "week", "month", "year"}
 
 
+@dataclass(frozen=True)
+class Source:
+    engines: list[str] | None = None  # explicit engines (sent without categories)
+    category: str | None = None  # fixed category; None = use the categories param
+    query_suffix: str = ""  # appended to the upstream query only
+
+
+SOURCES: dict[str, Source] = {
+    "web": Source(),
+    "github": Source(engines=["github"]),
+    "wikipedia": Source(engines=["wikipedia"]),
+    # No reddit engine in SearXNG: general search restricted by a site: filter.
+    "reddit": Source(category="general", query_suffix=" site:reddit.com"),
+    "stackoverflow": Source(engines=["stackoverflow"]),
+    "arxiv": Source(engines=["arxiv"]),
+    "news": Source(category="news"),
+}
+
+
 def _reason(exc: BaseException) -> str:
     if isinstance(exc, httpx.HTTPStatusError):
         return f"HTTP {exc.response.status_code}"
@@ -22,7 +42,7 @@ def _merge(lists: list[list[str]]) -> list[str]:
     return list(dict.fromkeys(x for items in lists for x in items))
 
 
-def _validate(queries, time_range, max_results, fresh=None) -> str | None:
+def _validate(queries, time_range, max_results, fresh=None, source="web") -> str | None:
     if not isinstance(queries, list) or not 1 <= len(queries) <= 5:
         return "Error: 1 to 5 queries required."
     if any(not isinstance(q, str) or not q.strip() for q in queries):
@@ -35,6 +55,8 @@ def _validate(queries, time_range, max_results, fresh=None) -> str | None:
         isinstance(fresh, bool) or not isinstance(fresh, int) or not 1 <= fresh <= 3650
     ):
         return "Error: fresh must be a number of days between 1 and 3650."
+    if source not in SOURCES:
+        return f"Error: source must be one of {', '.join(SOURCES)}."
     return None
 
 
@@ -71,14 +93,18 @@ async def search_with_meta(
     brief: bool = False,
     today: date | None = None,
     tz: str = "UTC",
+    source: str = "web",
 ) -> tuple[str, bool]:
     """Return (text, cacheable): partial or failed results must not be cached."""
-    error = _validate(queries, time_range, max_results, fresh)
+    error = _validate(queries, time_range, max_results, fresh, source)
     if error:
         return error, False
     zone, tz_label = _zone(tz)
     today = today or datetime.now(zone).date()
     notes: list[str] = [f"today: {today.isoformat()} ({tz_label})"]
+    src = SOURCES[source]
+    if source != "web" and categories != "general":
+        notes.append(f"categories ignored: source={source}")
     if fresh is not None:
         if time_range is not None:
             notes.append(f"time_range ignored: fresh={fresh}")
@@ -86,7 +112,16 @@ async def search_with_meta(
 
     outcomes = await asyncio.gather(
         *(
-            query_searxng(client, base_url, q, i, categories, time_range, language)
+            query_searxng(
+                client,
+                base_url,
+                q + src.query_suffix,
+                i,
+                src.category or categories,
+                time_range,
+                language,
+                src.engines,
+            )
             for i, q in enumerate(queries)
         ),
         return_exceptions=True,

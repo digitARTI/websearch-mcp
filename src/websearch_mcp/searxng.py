@@ -90,13 +90,18 @@ async def query_searxng(
     categories: str,
     time_range: str | None,
     language: str,
+    engines: list[str] | None = None,
 ) -> SearxResponse:
     params = {
         "q": q,
         "format": "json",
-        "categories": categories,
         "language": language,
     }
+    if engines:
+        # SearXNG ignores engines= when categories= is also present.
+        params["engines"] = ",".join(engines)
+    else:
+        params["categories"] = categories
     if time_range is not None:
         params["time_range"] = time_range
     resp = await client.get(

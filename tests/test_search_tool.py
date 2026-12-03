@@ -361,3 +361,63 @@ async def test_full_format_more_from_domain_on_signals_line(client):
     sig = [l for l in out.splitlines() if "rrf=" in l]
     assert len(sig) == 2 and sig[1].endswith("+1 more from a.com")
     assert "more from" not in sig[0]
+
+
+@pytest.mark.parametrize("source", ["github", "wikipedia", "stackoverflow", "arxiv"])
+@respx.mock
+async def test_source_engines_sent_without_categories(client, source):
+    route = respx.get(f"{BASE}/search").respond(json=fixture("searxng_general.json"))
+    await run_search(client, BASE, ["fastapi"], today=TODAY, source=source)
+    params = route.calls.last.request.url.params
+    assert params["engines"] == source
+    assert "categories" not in params
+    assert params["q"] == "fastapi"
+
+
+@respx.mock
+async def test_source_reddit_appends_site_upstream_only(client):
+    route = respx.get(f"{BASE}/search").respond(json=fixture("searxng_general.json"))
+    await run_search(client, BASE, ["homelab", "nas"], today=TODAY, source="reddit")
+    sent = {r.request.url.params["q"] for r in route.calls}
+    assert sent == {"homelab site:reddit.com", "nas site:reddit.com"}
+    params = route.calls.last.request.url.params
+    assert params["categories"] == "general"
+    assert "engines" not in params
+
+
+@respx.mock
+async def test_source_news_category(client):
+    route = respx.get(f"{BASE}/search").respond(json=fixture("searxng_news.json"))
+    await run_search(client, BASE, ["openai"], today=TODAY, source="news")
+    params = route.calls.last.request.url.params
+    assert params["categories"] == "news"
+    assert "engines" not in params
+
+
+@respx.mock
+async def test_source_web_uses_categories_param(client):
+    route = respx.get(f"{BASE}/search").respond(json=fixture("searxng_news.json"))
+    out = await run_search(client, BASE, ["a"], today=TODAY, categories="science")
+    assert route.calls.last.request.url.params["categories"] == "science"
+    assert "categories ignored" not in out
+
+
+@respx.mock
+async def test_source_unknown_is_validation_error(client):
+    route = respx.get(f"{BASE}/search").respond(json={})
+    out = await run_search(client, BASE, ["a"], source="bogus")
+    assert out.startswith("Error: source must be one of web, github, wikipedia")
+    assert "arxiv" in out and "news" in out
+    assert not route.called
+
+
+@respx.mock
+async def test_source_categories_ignored_note(client):
+    respx.get(f"{BASE}/search").respond(json=fixture("searxng_general.json"))
+    out = await run_search(
+        client, BASE, ["a"], today=TODAY, source="github", categories="science"
+    )
+    lines = out.split("\n")
+    assert "categories ignored: source=github" in lines[:3]
+    out = await run_search(client, BASE, ["a"], today=TODAY, source="github")
+    assert "categories ignored" not in out
