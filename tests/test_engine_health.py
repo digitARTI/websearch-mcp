@@ -75,8 +75,9 @@ def _resp(engine_ok="google cse", failing=()):
     }
 
 
-def _paused_health(clock, name):
+def _paused_health(clock, name, category="general"):
     h = EngineHealth(clock=clock)
+    h.record(set(), {name, "other"}, category)  # both answered before
     for _ in range(3):
         h.record({name}, set())
     return h
@@ -85,6 +86,7 @@ def _paused_health(clock, name):
 @respx.mock
 async def test_search_pauses_after_three_requests_and_reports(client, clock):
     h = EngineHealth(clock=clock)
+    h.record(set(), {"google news", "other"}, "general")
     route = respx.get(f"{BASE}/search").respond(json=_resp(failing=["google news"]))
     for _ in range(3):
         out, cacheable = await search_with_meta(client, BASE, ["q"], health=h)
@@ -101,7 +103,7 @@ async def test_search_pauses_after_three_requests_and_reports(client, clock):
 
 @respx.mock
 async def test_disabled_engines_for_news(client, clock):
-    h = _paused_health(clock, "duckduckgo news")
+    h = _paused_health(clock, "duckduckgo news", "news")
     route = respx.get(f"{BASE}/search").respond(json=_resp())
     await search_with_meta(client, BASE, ["q"], source="news", health=h)
     params = route.calls.last.request.url.params
@@ -174,3 +176,66 @@ async def test_suffix_appended_after_rstrip(client):
     route = respx.get(f"{BASE}/search").respond(json=_resp())
     await search_with_meta(client, BASE, ["homelab  "], source="reddit")
     assert route.calls.last.request.url.params["q"] == "homelab site:reddit.com"
+
+
+def test_union_across_queries_counts_once_per_request(clock):
+    h = EngineHealth(clock=clock)
+    # two queries in one request both report "a": a single record() call
+    h.record({"a"} | {"a"}, set())
+    h.record({"a"}, set())
+    assert h.paused() == {}
+    h.record({"a"}, set())
+    assert "a" in h.paused()
+
+
+def test_failing_in_one_query_answering_in_another_no_increment(clock):
+    h = EngineHealth(clock=clock)
+    h.record({"a"}, set())
+    h.record({"a"}, set())
+    h.record({"a"}, {"a"})
+    h.record({"a"}, set())
+    assert h.paused() == {}
+
+
+def test_expiry_then_one_failure_repauses(clock):
+    h = EngineHealth(clock=clock)
+    for _ in range(3):
+        h.record({"a"}, set())
+    clock.t += 301
+    assert h.paused() == {}
+    h.record({"a"}, set())
+    assert "a" in h.paused()
+
+
+def test_disabled_for_ignores_engines_not_seen_in_category(clock):
+    h = EngineHealth(clock=clock)
+    h.record(set(), {"x", "y"}, "general")
+    for _ in range(3):
+        h.record({"github"}, set())
+    assert h.disabled_for("general") == []
+    assert h.disabled_for("news") == []
+
+
+@respx.mock
+async def test_category_guard_keeps_one_answerer(client, clock):
+    h = EngineHealth(clock=clock)
+    respx.get(f"{BASE}/search").respond(
+        json={
+            "results": [
+                {"url": "https://a.example/x", "title": "t", "content": "c",
+                 "engines": ["duckduckgo", "google cse"]}
+            ]
+        }
+    )
+    await search_with_meta(client, BASE, ["q"], health=h)
+    for _ in range(3):
+        h.record({"duckduckgo", "google cse"}, set())
+    clock.t += 10
+    h._until["duckduckgo"] += 5  # google cse expires first
+    respx.clear()
+    route = respx.get(f"{BASE}/search").respond(
+        json={"results": [], "unresponsive_engines": [["duckduckgo", "CAPTCHA"], ["google cse", "CAPTCHA"]]}
+    )
+    out, _ = await search_with_meta(client, BASE, ["q"], health=h)
+    assert route.calls.last.request.url.params["disabled_engines"] == "duckduckgo__general"
+    assert "duckduckgo (" in out and "google cse (" in out.split("Paused engines:")[1]

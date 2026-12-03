@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from .engine_health import EngineHealth, format_paused
+from .engine_health import EngineHealth, _categories, format_paused
 from .ranking import rank
 from .urls import registrable_domain
 from .searxng import SearxResponse, query_searxng
@@ -123,12 +123,14 @@ async def search_with_meta(
 
     engines, category = _effective(src, categories)
     paused_before = health.paused() if health else {}
-    send_engines = list(health.allowed(list(engines))) if health and engines else (
-        list(engines) if engines else None
-    )
+    send_engines = list(engines) if engines else None
+    if health and send_engines:
+        send_engines = health.allowed(send_engines)
     disabled = None
-    if paused_before and category:
-        disabled = [f"{n}__{c}" for n in paused_before for c in category.split(",")]
+    if health and category:
+        disabled = [
+            f"{n}__{c}" for c in _categories(category) for n in health.disabled_for(c)
+        ] or None
 
     outcomes = await asyncio.gather(
         *(
@@ -167,6 +169,7 @@ async def search_with_meta(
         health.record(
             {n for resp in ok for n, _ in resp.unresponsive_pairs},
             {r.engine for r in raw},
+            category,
         )
         paused_now = health.paused()
     hits = shape(rank(raw, queries, None, today), max_results, fresh)
