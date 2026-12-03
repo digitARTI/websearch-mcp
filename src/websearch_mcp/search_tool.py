@@ -1,10 +1,13 @@
 import asyncio
-from datetime import date
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from .ranking import rank
+from .urls import registrable_domain
 from .searxng import SearxResponse, query_searxng
+from .shaping import fresh_to_time_range, shape
 
 TIME_RANGES = {None, "day", "week", "month", "year"}
 
@@ -19,7 +22,7 @@ def _merge(lists: list[list[str]]) -> list[str]:
     return list(dict.fromkeys(x for items in lists for x in items))
 
 
-def _validate(queries, time_range, max_results) -> str | None:
+def _validate(queries, time_range, max_results, fresh=None) -> str | None:
     if not isinstance(queries, list) or not 1 <= len(queries) <= 5:
         return "Error: 1 to 5 queries required."
     if any(not isinstance(q, str) or not q.strip() for q in queries):
@@ -28,7 +31,19 @@ def _validate(queries, time_range, max_results) -> str | None:
         return "Error: time_range must be day, week, month or year."
     if not isinstance(max_results, int) or not 1 <= max_results <= 30:
         return "Error: max_results must be between 1 and 30."
+    if fresh is not None and (
+        isinstance(fresh, bool) or not isinstance(fresh, int) or not 1 <= fresh <= 3650
+    ):
+        return "Error: fresh must be a number of days between 1 and 3650."
     return None
+
+
+def _zone(tz: str) -> tuple[object, str]:
+    """Resolve tz; an unknown name falls back to UTC (server-level setting)."""
+    try:
+        return ZoneInfo(tz), tz
+    except Exception:  # unknown key, malformed name, missing tz database
+        return timezone.utc, "UTC"
 
 
 def _clean(text: str) -> str:
@@ -52,13 +67,22 @@ async def search_with_meta(
     time_range: str | None = None,
     language: str = "auto",
     max_results: int = 10,
+    fresh: int | None = None,
+    brief: bool = False,
     today: date | None = None,
+    tz: str = "UTC",
 ) -> tuple[str, bool]:
     """Return (text, cacheable): partial or failed results must not be cached."""
-    error = _validate(queries, time_range, max_results)
+    error = _validate(queries, time_range, max_results, fresh)
     if error:
         return error, False
-    today = today or date.today()
+    zone, tz_label = _zone(tz)
+    today = today or datetime.now(zone).date()
+    notes: list[str] = [f"today: {today.isoformat()} ({tz_label})"]
+    if fresh is not None:
+        if time_range is not None:
+            notes.append(f"time_range ignored: fresh={fresh}")
+        time_range = fresh_to_time_range(fresh)
 
     outcomes = await asyncio.gather(
         *(
@@ -82,9 +106,9 @@ async def search_with_meta(
         return f"No engine responded: {reasons}", False
 
     raw = [r for resp in ok for r in resp.results]
-    hits = rank(raw, queries, max_results, today)
+    hits = shape(rank(raw, queries, None, today), max_results, fresh)
 
-    parts: list[str] = []
+    parts: list[str] = ['\n'.join(notes)]
     answers = _merge([r.answers for r in ok])
     if answers:
         parts.append("Direct answers:\n" + "\n".join(f"- {a}" for a in answers))
@@ -95,13 +119,31 @@ async def search_with_meta(
     if hits:
         blocks = []
         for h in hits:
+            more = (
+                f"+{h.more_from_domain} more from {registrable_domain(h.url) or h.domain}"
+                if h.more_from_domain
+                else ""
+            )
+            if brief:
+                title = _title(h.title) + (" (stale)" if h.stale else "")
+                url = f"    {h.url}" + (f" {more}" if more else "")
+                blocks.append(f"[{h.id}] {title}\n{url}\n    {_clean(h.snippet)}")
+                continue
             engines = ",".join(f"{e}:{r}" for e, r in h.engines.items())
-            age = f"{h.age_days}d" if h.age_days is not None else "?"
+            signals = (
+                f"type={h.source_type} engines={engines} rrf={h.rrf:.3f} "
+                f"lex={h.lexical:.2f} q={h.queries_matched}/{len(queries)}"
+            )
+            if h.age_days is not None:
+                signals += f" age={h.age_days}d"
+            if h.stale:
+                signals += " stale"
+            if more:
+                signals += f" {more}"
             blocks.append(
                 f"[{h.id}] {_title(h.title)}\n"
                 f"    {h.url}\n"
-                f"    type={h.source_type} engines={engines} rrf={h.rrf:.3f} "
-                f"lex={h.lexical:.2f} q={h.queries_matched}/{len(queries)} age={age}\n"
+                f"    {signals}\n"
                 f"    {_clean(h.snippet)}"
             )
         parts.append("\n".join(blocks))

@@ -14,7 +14,10 @@ def _truncate(s: str) -> str:
 
 
 def rank(
-    raw: list[RawResult], queries: list[str], max_results: int, today: date
+    raw: list[RawResult],
+    queries: list[str],
+    max_results: int | None,
+    today: date,
 ) -> list[Hit]:
     groups: dict[str, list[RawResult]] = {}
     for r in raw:
@@ -77,6 +80,8 @@ def rank(
             )
         )
     hits.sort(key=lambda h: (-h.rrf, -h.lexical, -h.queries_matched))
+    if max_results is None:  # caller shapes the list and assigns ids
+        return hits
     hits = hits[:max_results]
     for i, h in enumerate(hits, 1):
         h.id = f"r{i}"

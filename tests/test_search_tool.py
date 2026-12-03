@@ -80,7 +80,8 @@ async def test_output_format(client):
     respx.get(f"{BASE}/search").respond(json=fixture("searxng_general.json"))
     out = await run_search(client, BASE, ["python asyncio tutorial"], today=TODAY)
     lines = out.splitlines()
-    assert lines[0] == "Direct answers:"
+    assert lines[0] == "today: 2026-12-03 (UTC)"
+    assert lines[2] == "Direct answers:"
     assert "- asyncio is Python's standard async library" in out
     assert "Infobox: asyncio: asyncio is a library to write concurrent code." in out
     assert "[r1] " in out and "[r3] " in out
@@ -89,7 +90,7 @@ async def test_output_format(client):
     assert "engines=google:1,bing:1" in out
     assert "q=1/1" in out
     assert "age=3d" in out  # realpython, 2026-11-30
-    assert "age=?" in out
+    assert "age=?" not in out
     assert "Suggestions: python asyncio gather; python asyncio example" in out
     assert "Unresponsive engines: brave (HTTP error); qwant (timeout)" in out
     assert out.index("[r1]") < out.index("Suggestions:")
@@ -101,7 +102,7 @@ async def test_output_format(client):
 async def test_output_omits_empty_sections(client):
     respx.get(f"{BASE}/search").respond(json=fixture("searxng_news.json"))
     out = await run_search(client, BASE, ["ollama release"], categories="news", today=TODAY)
-    assert out.startswith("[r1] ")
+    assert out.startswith("today: 2026-12-03 (UTC)\n\n[r1] ")
     assert "Direct answers" not in out
     assert "Infobox" not in out
     assert "Suggestions" not in out
@@ -220,3 +221,140 @@ async def test_output_collapses_whitespace_and_caps_title(client):
     assert "a b c\n" in out
     assert "\n    s1 s2" in out
     assert "T" * 149 + "…" in out and "T" * 150 not in out
+
+
+def _hit_json(url, title, date=None):
+    d = {"url": url, "title": title, "content": "snippet text", "engine": "google",
+         "engines": ["google"], "positions": [1], "score": 1.0, "category": "general"}
+    if date:
+        d["publishedDate"] = date
+    return d
+
+
+def _payload(items):
+    return {"query": "q", "results": items, "answers": [], "infoboxes": [],
+            "suggestions": [], "unresponsive_engines": []}
+
+
+@respx.mock
+async def test_header_first_line_with_today_and_tz(client):
+    respx.get(f"{BASE}/search").respond(json=fixture("searxng_news.json"))
+    out = await run_search(client, BASE, ["a"], today=TODAY, tz="Europe/Rome")
+    assert out.splitlines()[0] == "today: 2026-12-03 (Europe/Rome)"
+
+
+@respx.mock
+async def test_header_default_tz_and_invalid_tz_falls_back_to_utc(client):
+    respx.get(f"{BASE}/search").respond(json=fixture("searxng_news.json"))
+    out = await run_search(client, BASE, ["a"], today=TODAY)
+    assert out.splitlines()[0] == "today: 2026-12-03 (UTC)"
+    out = await run_search(client, BASE, ["a"], today=TODAY, tz="Not/AZone")
+    assert out.splitlines()[0] == "today: 2026-12-03 (UTC)"
+    assert "[r1]" in out
+
+
+@respx.mock
+async def test_header_date_computed_in_tz_when_today_not_given(client):
+    respx.get(f"{BASE}/search").respond(json=fixture("searxng_news.json"))
+    out = await run_search(client, BASE, ["a"], tz="Pacific/Kiritimati")
+    assert out.splitlines()[0].startswith("today: ")
+    assert out.splitlines()[0].endswith("(Pacific/Kiritimati)")
+
+
+@respx.mock
+async def test_age_omitted_when_unknown_and_header_present(client):
+    respx.get(f"{BASE}/search").respond(json=_payload([
+        _hit_json("https://a.com/1", "one"),
+        _hit_json("https://b.com/1", "two", "2026-11-30T08:00:00+00:00")]))
+    out = await run_search(client, BASE, ["a"], today=TODAY)
+    assert "age=?" not in out
+    sig = [l for l in out.splitlines() if "rrf=" in l]
+    assert "age=" not in sig[0] and sig[1].endswith("age=3d")
+
+
+@respx.mock
+async def test_fresh_marks_stale_reorders_and_leaves_undated(client):
+    respx.get(f"{BASE}/search").respond(json=_payload([
+        _hit_json("https://old.com/1", "old", "2020-01-01T00:00:00+00:00"),
+        _hit_json("https://undated.com/1", "undated"),
+        _hit_json("https://new.com/1", "new", "2026-12-01T00:00:00+00:00")]))
+    out = await run_search(client, BASE, ["a"], today=TODAY, fresh=30)
+    titles = [l for l in out.splitlines() if l.startswith("[r")]
+    assert [t.split("] ")[1] for t in titles] == ["undated", "new", "old"]
+    sig = {l for l in out.splitlines() if "rrf=" in l}
+    stale_lines = [l for l in sig if " stale" in l]
+    assert len(stale_lines) == 1 and "age=" in stale_lines[0]
+    assert "time_range ignored" not in out
+
+
+@respx.mock
+async def test_fresh_only_undated_nothing_stale(client):
+    respx.get(f"{BASE}/search").respond(json=_payload([
+        _hit_json("https://a.com/1", "one"), _hit_json("https://b.com/1", "two")]))
+    out = await run_search(client, BASE, ["a"], today=TODAY, fresh=1)
+    assert "stale" not in out
+
+
+@respx.mock
+async def test_fresh_overrides_time_range_with_note(client):
+    route = respx.get(f"{BASE}/search").respond(json=fixture("searxng_news.json"))
+    out = await run_search(client, BASE, ["a"], today=TODAY, fresh=5, time_range="year")
+    assert route.calls.last.request.url.params["time_range"] == "week"
+    lines = out.splitlines()
+    assert lines[0].startswith("today: ")
+    assert "time_range ignored: fresh=5" in lines[1:3]
+
+
+@respx.mock
+async def test_fresh_passes_time_range_and_no_note_without_time_range(client):
+    route = respx.get(f"{BASE}/search").respond(json=fixture("searxng_news.json"))
+    out = await run_search(client, BASE, ["a"], today=TODAY, fresh=20)
+    assert route.calls.last.request.url.params["time_range"] == "month"
+    assert "time_range ignored" not in out
+    out = await run_search(client, BASE, ["a"], today=TODAY, fresh=1000)
+    assert "time_range" not in route.calls.last.request.url.params
+
+
+@pytest.mark.parametrize("bad", [0, -1, 3651, "7", True, 1.5])
+async def test_fresh_validation(client, bad):
+    out = await run_search(client, BASE, ["a"], today=TODAY, fresh=bad)
+    assert out.startswith("Error: fresh")
+
+
+@respx.mock
+async def test_domain_cap_in_output_and_ids_consecutive(client):
+    items = [_hit_json(f"https://a.com/{i}", f"a{i}") for i in range(5)]
+    items.append(_hit_json("https://b.com/1", "b1"))
+    respx.get(f"{BASE}/search").respond(json=_payload(items))
+    out = await run_search(client, BASE, ["a"], today=TODAY, max_results=30)
+    ids = [l.split("]")[0] for l in out.splitlines() if l.startswith("[r")]
+    assert ids == ["[r1", "[r2", "[r3"]
+    assert out.count("+3 more from a.com") == 1
+    second = out.index("[r2]")
+    assert out.index("+3 more from a.com") > second
+    assert out.index("+3 more from a.com") < out.index("[r3]")
+
+
+@respx.mock
+async def test_brief_rendering(client):
+    respx.get(f"{BASE}/search").respond(json=_payload([
+        _hit_json("https://old.com/1", "old", "2020-01-01T00:00:00+00:00"),
+        _hit_json("https://new.com/1", "new", "2026-12-01T00:00:00+00:00"),
+        _hit_json("https://new.com/2", "new2"),
+        _hit_json("https://new.com/3", "new3")]))
+    out = await run_search(client, BASE, ["a"], today=TODAY, brief=True, fresh=30)
+    assert "rrf=" not in out and "type=" not in out and "engines=" not in out
+    assert "[r1] new\n    https://new.com/1\n    snippet text" in out
+    assert "[r3] old (stale)\n    https://old.com/1\n    snippet text" in out
+    assert "+1 more from new.com" in out
+    assert "[r2] new2\n    https://new.com/2 +1 more from new.com\n    snippet text" in out
+
+
+@respx.mock
+async def test_full_format_more_from_domain_on_signals_line(client):
+    respx.get(f"{BASE}/search").respond(json=_payload([
+        _hit_json(f"https://a.com/{i}", f"a{i}") for i in range(3)]))
+    out = await run_search(client, BASE, ["a"], today=TODAY)
+    sig = [l for l in out.splitlines() if "rrf=" in l]
+    assert len(sig) == 2 and sig[1].endswith("+1 more from a.com")
+    assert "more from" not in sig[0]

@@ -108,3 +108,10 @@ def test_keeps_first_title():
 
 def test_empty():
     assert rank([], ["q"], 10, TODAY) == []
+
+
+def test_rank_none_does_not_truncate_and_leaves_ids_to_caller():
+    raw = [R(f"https://s{i}.com", "google", i + 1) for i in range(15)]
+    hits = rank(raw, ["q"], None, TODAY)
+    assert len(hits) == 15
+    assert all(h.id == "" for h in hits)

@@ -46,3 +46,31 @@ def domain_of(url: str) -> str:
         return _host(urlsplit(url.strip()))
     except ValueError:
         return ""
+
+
+# Small built-in set of public second-level suffixes; no external list.
+_SECOND_LEVEL_SUFFIXES = {
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "ltd.uk", "plc.uk",
+    "com.au", "net.au", "org.au", "edu.au", "gov.au",
+    "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+    "co.nz", "org.nz", "govt.nz", "ac.nz",
+    "co.za", "org.za", "gov.za", "ac.za",
+    "co.in", "net.in", "org.in", "gov.in", "ac.in",
+    "com.br", "net.br", "org.br", "gov.br",
+    "com.cn", "net.cn", "org.cn", "gov.cn",
+    "com.tr", "com.mx", "com.ar", "com.sg", "com.hk", "com.tw",
+    "co.kr", "or.kr", "co.il", "org.il",
+    "gov.it", "edu.it",
+}
+
+
+def registrable_domain(url: str) -> str:
+    host = domain_of(url)
+    if not host or ":" in host:
+        return host
+    labels = host.split(".")
+    if len(labels) <= 2 or all(label.isdigit() for label in labels):
+        return host
+    if ".".join(labels[-2:]) in _SECOND_LEVEL_SUFFIXES:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])

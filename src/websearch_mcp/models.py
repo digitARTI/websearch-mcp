@@ -27,3 +27,5 @@ class Hit:
     queries_matched: int
     published: date | None
     age_days: int | None
+    stale: bool = False
+    more_from_domain: int = 0
