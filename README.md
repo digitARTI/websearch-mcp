@@ -26,41 +26,69 @@
 | Parameter | Default | Notes |
 |---|---|---|
 | `queries` | required | 1 to 5 phrasings of the same question, run in parallel and merged |
+| `source` | `web` | `web`, `github`, `wikipedia`, `reddit`, `stackoverflow`, `arxiv`, `news`. Other values query only that source's engines and ignore `categories` (the output says so). `reddit` is a general search with `site:reddit.com` added to every query: SearXNG 2026.11 has no Reddit engine |
+| `fresh` | none | days (1 to 3650). Asks SearXNG for the narrowest `time_range` that covers them (up to 1 day: `day`, 7: `week`, 31: `month`, 366: `year`, more: no filter). Results with a known date older than `fresh` days stay but are marked `stale` and listed after the others. Wins over `time_range` (the output says so) |
+| `read` | `0` | 0 to 3. Reads the top N results and puts their best passages for your queries under each one (6000 characters shared between pages) |
+| `brief` | `false` | one entry per result: title, URL, snippet. No signals line |
 | `categories` | `general` | SearXNG category, e.g. `it`, `science`, `news` |
 | `time_range` | none | `day`, `week`, `month`, `year` |
 | `language` | `auto` | SearXNG language code |
 | `max_results` | `10` | 1 to 30 |
 
-Results from all queries are de-duplicated by normalized URL, fused with Reciprocal Rank Fusion (k=60), scored 0 to 1 for lexical match (BM25), and typed by source, from a domain table plus host-pattern rules such as `docs.*`, `.edu`, `.gov` (`docs`, `code`, `qa`, `forum`, `encyclopedia`, `academic`, `gov`, `news`, `video`, `social`, `shop`, `unknown`). Snippets are cut at 300 characters. Direct answers and an infobox come first when SearXNG provides them; suggestions and unresponsive engines follow the list.
+Results from all queries are de-duplicated by normalized URL, fused with Reciprocal Rank Fusion (k=60), scored 0 to 1 for lexical match (BM25), and typed by source, from a domain table plus host-pattern rules such as `docs.*`, `.edu`, `.gov` (`docs`, `code`, `qa`, `forum`, `encyclopedia`, `academic`, `gov`, `news`, `video`, `social`, `shop`, `unknown`). At most 2 results per registered domain are listed; the second one says `+N more from <domain>` and ids stay consecutive. Snippets are cut at 300 characters. Direct answers and an infobox come first when SearXNG provides them; suggestions and unresponsive engines follow the list.
 
 Example output (fake data):
 
 ```text
+today: 2026-12-03 (UTC)
 [r1] Example Library: getting started
     https://docs.example.com/library/start
     type=docs engines=duckduckgo:1,bing:2 rrf=0.033 lex=1.00 q=2/2 age=41d
     Install the library and run your first query in five minutes.
+    +2 more from docs.example.com
 [r2] How do I configure the example library? - Q&A
     https://qa.example.org/questions/12345
-    type=qa engines=bing:4 rrf=0.016 lex=0.62 q=1/2 age=?
+    type=qa engines=bing:4 rrf=0.016 lex=0.62 q=1/2
     I installed the example library but the config file is ignored.
+[r3] Example library 0.9 release notes
+    https://blog.example.net/old-release
+    type=unknown engines=bing:7 rrf=0.015 lex=0.40 q=1/2 age=900d stale
+    Changes in the 0.9 series.
 
 Suggestions: example library tutorial; example library docker
 ```
 
-`q=2/2` means the result appeared for 2 of the 2 queries. `age=?` means no publication date was available.
+The first line is today's date in the server's time zone (`TZ`, see below), so the model can judge the `age` values. `q=2/2` means the result appeared for 2 of the 2 queries. `age` is left out when SearXNG gave no publication date. `stale` (only with `fresh`) means a known date older than `fresh` days.
+
+Short examples:
+
+```text
+search {"queries": ["fastapi lifespan events"], "source": "github"}
+search {"queries": ["python 3.14 release date"], "fresh": 30, "brief": true}
+search {"queries": ["asyncio taskgroup example"], "read": 2}
+```
+
+Notes:
+
+- `fresh` works mostly through SearXNG's `time_range`. Most results (news engines in particular) carry no publication date, so `stale` marking only applies to the minority that do; undated results are never marked.
+- `source: github` adds stars, forks, language, last push and license for the first three repositories, and the first repository's latest release, from the unauthenticated GitHub API (60 requests per hour per IP). `source: wikipedia` adds the page summary. These calls have a 5 s timeout and fail silently, apart from a one-line `GitHub data skipped: ...` note when the rate limit is hit.
+- Engines that fail in 3 consecutive searches are paused for 5 minutes, for every `source`, and a `Paused engines:` line says so. A source's last engine is never removed, only reported. The pause is global, not per source.
+- Searches that ran while an engine was unresponsive or paused, or whose enrichment or page reads failed, are not cached. This applies to every `source`.
 
 ### `fetch`
 
 | Parameter | Default | Notes |
 |---|---|---|
 | `urls` | required | 1 to 5 public `http`/`https` URLs, fetched in parallel |
-| `max_chars` | `4000` | per URL, capped so the total stays within 12000 characters per call |
+| `query` | none | return only the passages that best match this question (default budget 1500 characters per page). If nothing matches, you get the start of the page and `passages=0/n` |
+| `max_chars` | `4000` (`1500` with `query`) | per URL, capped so the total stays within 12000 characters per call |
 | `offset` | `0` | continue a truncated page; the output gives `next_offset` |
 
 HTML is extracted with trafilatura, PDF with pypdf, `text/*` and JSON are returned as text. Limits: 15 s per URL, 5 redirects, 10 MB response. Each page is a block with a header (`title`, `author`, `date`, `lang`, `words`, `truncated`, `next_offset`) followed by the text. A failing URL yields an error block and does not abort the others.
 
-Results are cached in memory for 600 seconds. Failed or partial answers are not cached. Nothing is written to disk.
+Searches are cached in memory for 600 seconds; the key ignores case, padding and order of `queries`. Fetched pages (also those read by `search`) are cached for 3600 seconds. Failed or partial answers are not cached. Nothing is written to disk.
+
+Example: `fetch {"urls": ["https://docs.example.com/library/start"], "query": "install on windows"}`.
 
 ## Quick start
 
@@ -154,6 +182,10 @@ claude mcp add --scope user --transport http websearch "http://127.0.0.1:$PORT/m
 ### Any other MCP client
 
 Use the streamable HTTP transport with the URL and header above. The server is stateless and answers plain JSON, so no session handling is needed.
+
+## Time zone
+
+Search output starts with `today: YYYY-MM-DD (<zone>)`. The zone comes from the `TZ` environment variable (an IANA name such as `Europe/Rome`; default `UTC`). Set `TZ` in `.env`; Compose passes it to the container. An unknown name falls back to UTC.
 
 ## Run on a server
 

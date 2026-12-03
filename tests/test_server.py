@@ -73,12 +73,17 @@ async def test_tools_listed():
         tools = {t.name: t for t in (await client.list_tools()).tools}
     assert set(tools) == {"search", "fetch"}
     assert set(tools["search"].input_schema["properties"]) == {
-        "queries", "categories", "time_range", "language", "max_results", "read",
+        "queries", "source", "fresh", "read", "brief", "categories", "time_range",
+        "language", "max_results",
     }
+    props = tools["search"].input_schema["properties"]
+    assert props["source"]["default"] == "web"
+    assert props["read"]["default"] == 0
+    assert props["brief"]["default"] is False
     assert tools["search"].input_schema["required"] == ["queries"]
-    assert set(tools["fetch"].input_schema["properties"]) == {"urls", "max_chars", "offset"}
+    assert set(tools["fetch"].input_schema["properties"]) == {"urls", "query", "max_chars", "offset"}
     assert tools["fetch"].input_schema["required"] == ["urls"]
-    assert tools["search"].description.startswith("Free web search via a private SearXNG")
+    assert tools["search"].description.startswith("Free web search")
     assert "next_offset" in tools["fetch"].description
 
 
@@ -214,3 +219,92 @@ async def test_search_read_page_shares_page_cache():
         # Different search-cache key, same page url/query/budget: page cache hit.
         await client.call_tool("search", {"queries": ["hello"], "read": 1, "max_results": 5})
         assert route.call_count == 1
+
+
+# Baseline measured on the pre-feature code (5f68996): descriptions 562 chars + compact
+# JSON input schemas 717 chars. The new options may cost at most 1.4x that.
+BASELINE_CHARS = 1279
+
+
+async def test_description_budget():
+    import json
+
+    mcp = build_server(SEARX, make_client())
+    async with Client(mcp) as client:
+        tools = (await client.list_tools()).tools
+    schemas = sum(
+        len(json.dumps(t.input_schema, separators=(",", ":"))) for t in tools
+    )
+    total = len(server.SEARCH_DESCRIPTION) + len(server.FETCH_DESCRIPTION) + schemas
+    assert total <= BASELINE_CHARS * 1.4, total
+    assert "signals, not verdicts" in server.SEARCH_DESCRIPTION
+    assert "judge" in server.SEARCH_DESCRIPTION
+    assert "query" in server.FETCH_DESCRIPTION
+
+
+@respx.mock
+async def test_search_cache_key_normalized():
+    route = respx.get(f"{SEARX}/search").respond(
+        json={"results": [{"url": "https://a.example/x", "title": "A", "content": "h",
+                           "engines": ["duckduckgo"], "positions": [1]}],
+              "unresponsive_engines": []}
+    )
+    mcp = build_server(SEARX, make_client())
+    async with Client(mcp) as client:
+        await client.call_tool("search", {"queries": ["Hello World", "foo"]})
+        n = route.call_count
+        await client.call_tool("search", {"queries": [" foo ", "hello world"]})
+        assert route.call_count == n
+        await client.call_tool("search", {"queries": ["foo", "hello world"], "brief": True})
+        assert route.call_count > n
+
+
+@respx.mock
+async def test_engine_pause_persists_across_calls():
+    seen: list[str | None] = []
+
+    def result(engine: str) -> dict:
+        return {"url": f"https://{engine[:3]}.example/x", "title": "A", "content": "h",
+                "engine": engine, "engines": [engine], "positions": [1]}
+
+    def handler(request):
+        seen.append(request.url.params.get("disabled_engines"))
+        if len(seen) == 1:  # both engines answer once, so the pause is allowed to bite
+            body = {"results": [result("duckduckgo"), result("google cse")],
+                    "unresponsive_engines": []}
+        else:
+            body = {"results": [result("duckduckgo")],
+                    "unresponsive_engines": [["google cse", "timeout"]]}
+        return httpx.Response(200, json=body)
+
+    respx.get(f"{SEARX}/search").mock(side_effect=handler)
+    mcp = build_server(SEARX, make_client())
+    async with Client(mcp) as client:
+        for i in range(5):  # one answered + three failures pause it; separate tool calls
+            await client.call_tool("search", {"queries": [f"q{i}"]})
+    assert seen[:4] == [None] * 4
+    assert seen[4] == "google cse__general"
+
+
+async def test_tz_from_env(monkeypatch):
+    monkeypatch.setenv("TZ", "Europe/Rome")
+    respx_mock = respx.mock(assert_all_called=False)
+    with respx_mock:
+        respx_mock.get(f"{SEARX}/search").respond(json={"results": [], "unresponsive_engines": []})
+        mcp = build_server(SEARX, make_client())
+        async with Client(mcp) as client:
+            r = await client.call_tool("search", {"queries": ["x"]})
+    assert "(Europe/Rome)" in r.content[0].text.splitlines()[0]
+
+
+@respx.mock
+async def test_fetch_passes_query():
+    respx.get("https://93.184.216.34/doc").respond(
+        200, text="alpha beta\n\nthe needle is here\n\n" + "filler " * 800,
+        headers={"content-type": "text/plain"},
+    )
+    mcp = build_server(SEARX, make_client())
+    async with Client(mcp) as client:
+        r = await client.call_tool("fetch", {"urls": ["https://93.184.216.34/doc"], "query": "needle"})
+    text = r.content[0].text
+    assert "needle" in text and "passages=" in text

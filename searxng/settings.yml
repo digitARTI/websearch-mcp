@@ -13,7 +13,7 @@ search:
   formats: [html, json]
 
 outgoing:
-  request_timeout: 3.0
+  request_timeout: 3.0  # default per-engine timeout; the slowest selected engine bounds a search
 
 engines:
   - name: wikipedia
@@ -27,3 +27,12 @@ engines:
   # brave returns host-less "http:///go/v1/..." tracking URLs in this SearXNG version
   - name: brave
     disabled: true
+  # secondary general engines that rarely add results: fail fast so they never hold a search
+  - name: wikidata
+    timeout: 2.0
+  - name: lingva
+    timeout: 2.0
+  - name: dictzone
+    timeout: 2.0
+  - name: mymemory translated
+    timeout: 2.0

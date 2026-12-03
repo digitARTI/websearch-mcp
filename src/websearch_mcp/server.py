@@ -9,6 +9,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
 from .cache import TTLCache
+from .engine_health import EngineHealth
 from .enrich import Enricher
 from .fetcher import fetch_page, fetch_with_meta
 from .search_tool import search_with_meta
@@ -17,19 +18,18 @@ CACHE_TTL = 600
 PAGE_CACHE_TTL = 3600
 
 SEARCH_DESCRIPTION = (
-    "Free web search via a private SearXNG metasearch. Returns ranked results with "
-    "objective signals (engines and positions, RRF consensus score, lexical match 0-1, "
-    "source type, age). These are signals, not verdicts: judge relevance and reliability "
-    "yourself. Typical flow: search with 1-3 phrasings → pick 2-4 promising results → "
-    "fetch them → compare sources → cite URLs."
+    "Free web search (private SearXNG). Results carry objective signals (engines, RRF, "
+    "lexical match, source type, age): signals, not verdicts, so judge relevance and "
+    "reliability yourself. source: github, wikipedia, reddit, stackoverflow, arxiv, news "
+    "(default web). fresh=days for prices, versions, news, latest/current. read=1-3 "
+    "returns the best passages of the top results, saving fetch calls. brief=true "
+    "drops signals. Flow: search 1-3 phrasings, read or fetch the best, cite URLs."
 )
 FETCH_DESCRIPTION = (
-    "Fetch 1-5 public URLs and return clean extracted text (HTML, PDF, plain). Output is "
-    "capped at 12000 chars per call; use next_offset to continue a truncated page. "
+    "Fetch 1-5 public URLs as clean text (HTML, PDF, plain), max 12000 chars per call; "
+    "next_offset continues a page. Pass query to get only the relevant passages. "
     "Private/LAN addresses are refused."
 )
-
-
 def make_client() -> httpx.AsyncClient:
     # trust_env=False: a proxy env var would resolve hosts remotely and bypass the SSRF check.
     return httpx.AsyncClient(trust_env=False)
@@ -39,6 +39,8 @@ def build_server(searxng_url: str, client: httpx.AsyncClient) -> MCPServer:
     search_cache = TTLCache(CACHE_TTL)
     page_cache = TTLCache(PAGE_CACHE_TTL)  # fetch tool and pages read by search
     enricher = Enricher(client)
+    health = EngineHealth()  # one per app: pauses persist across tool calls
+    tz = os.environ.get("TZ") or "UTC"
     mcp = MCPServer("websearch")
 
     async def cached(tool: str, args: dict, call) -> str:
@@ -65,22 +67,36 @@ def build_server(searxng_url: str, client: httpx.AsyncClient) -> MCPServer:
     @mcp.tool(name="search", description=SEARCH_DESCRIPTION)
     async def search(
         queries: list[str],
+        source: str = "web",
+        fresh: int | None = None,
+        read: int = 0,
+        brief: bool = False,
         categories: str = "general",
         time_range: str | None = None,
         language: str = "auto",
         max_results: int = 10,
-        read: int = 0,
     ) -> str:
-        args = dict(queries=queries, categories=categories, time_range=time_range,
-                    language=language, max_results=max_results, read=read)
+        args = dict(queries=queries, source=source, fresh=fresh, read=read, brief=brief,
+                    categories=categories, time_range=time_range, language=language,
+                    max_results=max_results)
+        # Same question in another case, order or padding is the same search.
+        key_args = {**args, "queries": sorted(q.strip().casefold() for q in queries)}
         return await cached(
-            "search", args,
-            lambda: search_with_meta(client, searxng_url, page_reader=page_reader, enricher=enricher, **args),
+            "search", key_args,
+            lambda: search_with_meta(
+                client, searxng_url, page_reader=page_reader, enricher=enricher,
+                health=health, tz=tz, **args,
+            ),
         )
 
     @mcp.tool(name="fetch", description=FETCH_DESCRIPTION)
-    async def fetch(urls: list[str], max_chars: int = 4000, offset: int = 0) -> str:
-        args = dict(urls=urls, max_chars=max_chars, offset=offset)
+    async def fetch(
+        urls: list[str],
+        query: str | None = None,
+        max_chars: int | None = None,
+        offset: int = 0,
+    ) -> str:
+        args = dict(urls=urls, query=query, max_chars=max_chars, offset=offset)
         return await cached("fetch", args, lambda: fetch_with_meta(client, **args))
 
     return mcp

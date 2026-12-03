@@ -15,14 +15,20 @@ The HTTP client is created with `trust_env=False`, so proxy variables cannot mak
 
 ## Search pipeline
 
-`search_tool.py` validates input (1 to 5 non-empty queries, `time_range` in day/week/month/year, `max_results` 1 to 30), runs all queries in parallel and then:
+`search_tool.py` validates input (1 to 5 non-empty queries, `time_range` in day/week/month/year, `max_results` 1 to 30), runs all queries in parallel (on the source's engines, minus paused ones) and then:
 
 1. **Normalize** (`urls.py`): lower-case host, strip `www.`, `http` becomes `https`, drop default ports, trailing slash, fragment, and tracking parameters (`utm_*`, `fbclid`, `gclid`, `msclkid`, `ref`, `mc_cid`, `mc_eid`); sort remaining query parameters.
 2. **Merge** (`ranking.py`): results with the same normalized URL form one group. The group keeps the best-ranked title and snippet, the best rank per engine, and the earliest publication date.
 3. **RRF**: `rrf = sum(1 / (60 + rank))` over each distinct (engine, query) list in which the URL appears, using its best rank in that list. Agreement across engines and across phrasings raises the score.
 4. **Lexical score**: BM25 (k1=1.2, b=0.75) of the merged query terms over `title + snippet`, divided by the best score in the set, giving 0 to 1. If a single query's terms are all present in the document, it gets 1.0.
 5. **Source type** (`sources.py`): longest-suffix lookup of the host in `domains.json`, then rules (`docs.`/`developer.`/`devdocs.` prefixes, `readthedocs.io` and `.readthedocs.io` suffix, `.edu` and `ac.*` academic, `.gov`/`.mil`/`gov.*`/`europa.eu` gov), else `unknown`.
-6. **Sort** by RRF, then lexical score, then number of queries matched; cut to `max_results` and number them `r1..rN`. Snippets are truncated to 300 characters.
+6. **Sort** by RRF, then lexical score, then number of queries matched.
+7. **Shape** (`shaping.py`): with `fresh`, results with a known date older than `fresh` days move after the others (`stale`, order otherwise unchanged); at most 2 results per registered domain are kept (the rest are counted in `+N more from <domain>` on the last kept one); cut to `max_results` and number them `r1..rN`. Snippets are truncated to 300 characters. Nothing is dropped for age or source.
+8. **Enrich and read** on the final list: `source=github` adds repo facts from the GitHub API, `source=wikipedia` the page summary (`enrich.py`, unauthenticated, 5 s, silent on failure); `read=N` fetches the top N pages with the query terms and appends their best passages (`passages.py`).
+
+`source` selects engines (`sources.py`): `github`, `wikipedia`, `stackoverflow`, `arxiv` send an explicit `engines=` list and no `categories` (SearXNG ignores `engines` when a category is sent); `news` sends `categories=news`; `reddit` is the general search with ` site:reddit.com` appended to each query, since the pinned SearXNG has no Reddit engine. `fresh` is mapped to the narrowest `time_range` and wins over an explicit one. Most results have no publication date, so `time_range` does most of the work and `stale` is only a safety net.
+
+Engine health (`engine_health.py`): one `EngineHealth` per app. A search counts at most one failure per engine; 3 in a row pause it for 5 minutes (category searches send `disabled_engines=<name>__<category>`, explicit-engine sources drop it from `engines=`). The last answering engine is never removed. The pause is shared by all sources and all searches. A result produced while an engine was paused is not cached.
 
 SearXNG failures are per query: a failed query is reported in the output and the others still count. If all fail, the tool says so.
 
@@ -31,11 +37,14 @@ SearXNG failures are per query: a failed query is reported in the output and the
 ```
 [rN] title
     url
-    type=<source_type> engines=<engine:rank,...> rrf=<0.000> lex=<0.00> q=<matched>/<total> age=<days>d|?
+    type=<source_type> engines=<engine:rank,...> rrf=<0.000> lex=<0.00> q=<matched>/<total> [age=<days>d] [stale]
     snippet
+    [+N more from <domain>]
 ```
 
-Titles are cut at 150 characters. Optional blocks around the list: direct answers, infobox (500 characters max), suggestions, engines that did not respond. `age` is days since the earliest publication date, `?` if none.
+The output starts with `today: YYYY-MM-DD (TZ)`; `TZ` comes from the environment (default `UTC`). `brief=true` prints only title, URL and snippet (`(stale)` after the title). `age` is days since the earliest publication date and is omitted when none is known.
+
+Titles are cut at 150 characters. Optional blocks around the list: direct answers, infobox (500 characters max), suggestions, engines that did not respond or are paused.
 
 ## Fetch
 
@@ -49,7 +58,7 @@ Titles are cut at 150 characters. Optional blocks around the list: direct answer
 | Time per URL | 15 s, covering download and extraction |
 | Redirects | 5, followed manually |
 
-Content types: HTML and XHTML (trafilatura, with a plain-text fallback), PDF (pypdf), `text/*` and JSON (decoded with the declared charset). Anything else is an error block. `offset` selects where in the extracted text to start; when text remains, the header has `truncated=true next_offset=N`. Each URL ends in either a content block or an error block, so one bad URL never fails the call.
+Content types: HTML and XHTML (trafilatura, with a plain-text fallback), PDF (pypdf), `text/*` and JSON (decoded with the declared charset). Anything else is an error block. With `query`, `passages.py` splits the page into passages, scores them with the same BM25 terms as search, and returns the best ones in page order within the budget (default 1500 characters per page); with no match it falls back to the page start and the header says `passages=0/n`. `offset` selects where in the extracted text to start; when text remains, the header has `truncated=true next_offset=N`. Each URL ends in either a content block or an error block, so one bad URL never fails the call.
 
 ## SSRF rules
 
@@ -66,8 +75,8 @@ Accepted limit: the name is resolved once for the check and again by httpx when 
 
 ## Cache and caching rules
 
-`cache.py` is a TTL map (600 s, monotonic clock, expired entries swept once it holds 256). The key is the tool name plus the sorted JSON arguments. A result is stored only if the tool marks it cacheable: not on validation errors, not when any search query failed or engines were unresponsive with no hits, not when any fetched URL produced an error.
+`cache.py` is a TTL map (monotonic clock, expired entries swept once it holds 256). Two instances: searches (600 s) and fetched pages (3600 s; used by `fetch` and by `read`, keyed by URL, query and budget, so a later `fetch` of a page `search` already read is free). The key is the tool name plus the sorted JSON arguments; for `search` the queries are stripped, case-folded and sorted first. A result is stored only if the tool marks it cacheable: not on validation errors, not when any search query failed or engines were unresponsive with no hits, not when any fetched URL produced an error, and not when an engine was paused or enrichment/page reads failed.
 
 ## Deployment
 
-`compose.yaml` runs two services. `searxng` (pinned image, `searxng/settings.yml`, no published port, dropped capabilities) and `websearch` (built from the `Dockerfile`, non-root, read-only root filesystem, `tmpfs` for `/tmp`). The MCP port is published on `${BIND_ADDR:-127.0.0.1}:${PORT:-8790}`. Both secrets use Compose's `${VAR:?message}` form, so an empty value stops `docker compose up` with a message naming the variable. `deploy/proxmox/` is an optional wrapper that provisions an LXC and installs a systemd unit running Compose.
+`compose.yaml` runs two services. `searxng` (pinned image, `searxng/settings.yml`, no published port, dropped capabilities) and `websearch` (built from the `Dockerfile`, non-root, read-only root filesystem, `tmpfs` for `/tmp`). The MCP port is published on `${BIND_ADDR:-127.0.0.1}:${PORT:-8790}`. `TZ` (default `UTC`) is passed to the `websearch` container. `searxng/settings.yml` keeps the global `request_timeout` at 3 s and gives secondary engines (wikidata, lingva, dictzone, mymemory translated) a 2 s timeout so they cannot hold a search. Both secrets use Compose's `${VAR:?message}` form, so an empty value stops `docker compose up` with a message naming the variable. `deploy/proxmox/` is an optional wrapper that provisions an LXC and installs a systemd unit running Compose.

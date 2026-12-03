@@ -274,9 +274,9 @@ Streamable HTTP transport, URL `http://127.0.0.1:<PORT>/mcp`, header `Authorizat
 
 ### 7. Final check in the client
 
-In the client (restarted if needed), confirm the tools `search` and `fetch` of the `websearch` server are listed (some clients prefix them, for example `websearch.search`). Then run one test search, for example `search` with `queries: ["python asyncio tutorial"]` and `max_results: 3`.
+In the client (restarted if needed), confirm the tools `search` and `fetch` of the `websearch` server are listed (some clients prefix them, for example `websearch.search`). Then run one test search, for example `search` with `queries: ["python asyncio tutorial"]` and `max_results: 3` (optional extras: `source`, `fresh`, `read`, `brief`; `fetch` takes `query`).
 
-Expect: result blocks, each with a line containing `type=` (indented, under a title and a URL). If it reports that no engine answered, wait a minute and retry once; if it persists, run `cd "<REPO>" && docker compose logs --tail 50 searxng` (with a non-default project name: `cd "<REPO>" && docker compose -p <name> logs --tail 50 searxng`) and report.
+Expect: a first line `today: YYYY-MM-DD (<zone>)`, then result blocks, each with a line containing `type=` (indented, under a title and a URL). If it reports that no engine answered, wait a minute and retry once; if it persists, run `cd "<REPO>" && docker compose logs --tail 50 searxng` (with a non-default project name: `cd "<REPO>" && docker compose -p <name> logs --tail 50 searxng`) and report.
 
 To remove the stack later: `cd "<REPO>" && docker compose down` (with a non-default project name: `docker compose -p <name> down`). There are no volumes to delete.
 
@@ -295,8 +295,8 @@ Run the server locally without Docker: `WEBSEARCH_TOKEN=<test value> SEARXNG_URL
 
 Layout:
 
-- `src/websearch_mcp/`: `server.py` (MCP server, bearer auth, `search` and `fetch` tools), `search_tool.py`, `searxng.py`, `ranking.py`, `sources.py` + `domains.json`, `fetcher.py`, `safety.py` (public-address checks), `urls.py`, `cache.py`, `models.py`.
-- `tests/`: pytest suite with fixtures in `tests/fixtures/`.
+- `src/websearch_mcp/`: `server.py` (MCP server, bearer auth, `search` and `fetch` tools), `search_tool.py`, `searxng.py`, `ranking.py`, `sources.py` + `domains.json`, `fetcher.py`, `enrich.py`, `engine_health.py`, `passages.py`, `shaping.py`, `safety.py` (public-address checks), `urls.py`, `cache.py`, `models.py`.
+- `tests/`: pytest suite with fixtures in `tests/fixtures/`. `scripts/measure.py`: offline output-size measurement (`uv run python scripts/measure.py`).
 - `compose.yaml`, `Dockerfile`, `searxng/settings.yml`, `.env.example`: the Docker stack.
 - `deploy/proxmox/`: optional Proxmox LXC scripts and systemd unit.
 - `docs/design.md`: how it works internally.
