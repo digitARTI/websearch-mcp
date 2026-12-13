@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/logo.svg" alt="websearch-mcp logo: a magnifying glass, open on the right, with four ranked result bars coming out of it" width="112" />
+
 # websearch-mcp
 
 **Free web search and safe page fetching for the model in your client, over MCP. No LLM in the tool, no paid API.**
@@ -9,6 +11,9 @@
 ![License MIT](https://img.shields.io/badge/license-MIT-green)
 
 </div>
+
+<p align="center"><img src="https://raw.githubusercontent.com/digitARTI/websearch-mcp/glancecard/glancecard/websearch-mcp.svg" width="880" alt="websearch-mcp at a glance, updated every day: commits of the last 30 days, releases, stars, issues and pull requests, a year of commits, the rhythm of the week, the languages, the latest commits and releases, who contributed." /><br>
+<sub>Card made with <a href="https://github.com/gfazioli/glancecard">glancecard</a> · updated every day</sub></p>
 
 `websearch-mcp` is a small [MCP](https://modelcontextprotocol.io) server with two tools, `search` and `fetch`. Search goes through a self-hosted [SearXNG](https://github.com/searxng/searxng) instance that ships in the same Compose stack. Ranking and page extraction are deterministic code.
 
@@ -241,3 +246,16 @@ How it works internally: [docs/design.md](docs/design.md).
 ## License
 
 [MIT](LICENSE)
+
+---
+
+<p align="center">
+  <a href="https://digitarti.github.io">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://digitarti.github.io/assets/brand/logo-orizzontale-negativo.svg" />
+      <img src="https://digitarti.github.io/assets/brand/logo-orizzontale.svg" alt="digitARTI" width="150" />
+    </picture>
+  </a>
+  <br>
+  <sub>A digitARTI project. Human in the loop, agents in the build.</sub>
+</p>
