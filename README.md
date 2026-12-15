@@ -257,5 +257,5 @@ How it works internally: [docs/design.md](docs/design.md).
     </picture>
   </a>
   <br>
-  <sub>A digitARTI project. Human in the loop, agents in the build.</sub>
+  <sub>A digitARTI project</sub>
 </p>
